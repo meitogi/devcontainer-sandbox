@@ -38,9 +38,9 @@ check "top-level entries are exactly the manifest" \
   || { echo "    expected: $EXPECTED_TOP"; echo "    actual:   $ACTUAL_TOP"; }
 
 echo "== bin/ (→ /usr/local/bin) =="
-EXPECTED_BIN="agent-browser boot-summary claude-account compile-policy.py creds-watch devc-conf.sh devc-hook devc-sweep ext-patches-sync ext-patches-update firewall-blocks firewall-digest.sh firewall-docker-setup.sh init-firewall.sh install-extensions mitm-init.sh notify outbound-tester reload-firewall restore-ext-patches session-hibernate sync-creds sync-skills test-firewall.sh vscode-logs-mirror"
+EXPECTED_BIN="agent-browser boot-summary claude-account compile-policy.py creds-watch devc-conf.sh devc-hook devc-sweep ext-patches-sync ext-patches-update firewall-blocks firewall-digest.sh firewall-docker-setup.sh init-firewall.sh install-extensions ll-router mitm-init.sh notify outbound-tester reload-firewall restore-ext-patches session-hibernate sync-creds sync-skills test-firewall.sh vscode-logs-mirror"
 ACTUAL_BIN="$(ls bin | sort | tr '\n' ' ' | sed 's/ $//')"
-check "bin/ holds exactly the 25 shipped binaries" "[ \"\$ACTUAL_BIN\" = \"\$EXPECTED_BIN\" ]"
+check "bin/ holds exactly the 26 shipped binaries" "[ \"\$ACTUAL_BIN\" = \"\$EXPECTED_BIN\" ]"
 # Mode bits via stat, not `test -x` — /workspace can be a Docker Desktop
 # `fakeowner` mount where access(2) reports every file executable. git and
 # docker COPY both honour the real mode, which is what ships.
@@ -60,7 +60,7 @@ ACTUAL_OPT="$(ls assets/opt | sort | tr '\n' ' ' | sed 's/ $//')"
 check "assets/opt holds exactly hooks knowledge shell-init.sh skills zshrc" "[ \"\$ACTUAL_OPT\" = \"\$EXPECTED_OPT\" ]"
 check "on-create.d has 2 fragments"   "[ \"\$(ls assets/opt/hooks/on-create.d/*.sh | wc -l)\" -eq 2 ]"
 check "post-create.d has 4 fragments" "[ \"\$(ls assets/opt/hooks/post-create.d/*.sh | wc -l)\" -eq 4 ]"
-check "post-start.d has 22 fragments" "[ \"\$(ls assets/opt/hooks/post-start.d/*.sh | wc -l)\" -eq 22 ]"
+check "post-start.d has 23 fragments" "[ \"\$(ls assets/opt/hooks/post-start.d/*.sh | wc -l)\" -eq 23 ]"
 check "skills/ has 11 dirs and no loader script" \
   "[ \"\$(find assets/opt/skills -mindepth 1 -maxdepth 1 -type d | wc -l)\" -eq 11 ] && [ ! -e assets/opt/skills/sync-skills.sh ]"
 # The hook that runs the resolver must not prefer a project's v2 loader: that
@@ -286,7 +286,7 @@ for phase in on-create post-create post-start; do
   case "$phase" in
     on-create)   want=2 ;;
     post-create) want=4 ;;
-    post-start)  want=22 ;;
+    post-start)  want=23 ;;
   esac
   n="$(printf '%s\n' "$out" | grep -c 'WOULD RUN' || true)"
   check "devc-hook $phase --dry-run enumerates $want fragment(s)" "[ \"$n\" -eq $want ]"

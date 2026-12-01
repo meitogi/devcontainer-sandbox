@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""ll-router — one ANTHROPIC_BASE_URL for cloud and local models.
+
+The Claude Code CLI points at http://127.0.0.1:$LL_ROUTER_PORT. Each request is
+routed by the `model` of its JSON body:
+
+  claude-*      → api.anthropic.com, headers and bytes untouched (OAuth token
+                  included). Exception : `thinking` blocks with no signature —
+                  a local model's, left in the history — are removed first,
+                  because Anthropic rejects them (400 « Invalid signature »).
+  anything else → Ollama's Anthropic-compatible API at
+                  http://$LL_HOST:$LL_PORT, with Authorization and x-api-key
+                  REMOVED (the subscription token never leaves for Ollama) and
+                  `redacted_thinking` blocks (opaque, Anthropic-only) removed.
+
+Every other path goes to Anthropic unchanged. Responses stream through as they
+arrive (SSE is never buffered). The upstream to Anthropic honours HTTPS_PROXY /
+NO_PROXY and SSL_CERT_FILE (strict mode's mitmproxy + its CA) ; Ollama is
+reached directly.
+
+GET /ll/status answers JSON : Ollama's installed and loaded models, the router's
+in-flight local requests, the memory budget, and for each model what loading it
+would unload. See the knowledge sheet ollama-local.md, « Model router ».
+
+Usage : ll-router serve       the HTTP server, foreground
+        ll-router supervise   singleton supervisor : restarts `serve`, points
+                              settings.json's env at the router once it
+                              listens, un-points it when it stops or gives up
+        ll-router unpoint     remove the router's ANTHROPIC_BASE_URL from
+                              settings.json (only if it is the router's own)
+
+Env : LL_ROUTER_PORT (25010) · LL_HOST (host.docker.internal) · LL_PORT (11435)
+      LL_MAX_MEMORY_GB (480, GiB) · LL_MODEL_GB ("name=GiB,name=GiB", footprint
+      overrides) · LL_STATUS_TTL (2 s) · LL_UPSTREAM_TIMEOUT (900 s)
+      LL_ANTHROPIC_URL (https://api.anthropic.com) · LL_ROUTER_PIDFILE
+      (/tmp/ll-router.pid) · CLAUDE_CONFIG_DIR (~/.claude)
+"""
+
+import fcntl
+import http.client
+import http.server
+import itertools
+import json
+import os
+import signal
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+
+def env(key, default):
+    v = os.environ.get(key, "").strip()
+    return v if v else default
+
+
+PORT = int(env("LL_ROUTER_PORT", "25010"))
+OLLAMA = urllib.parse.urlsplit("http://%s:%s" % (env("LL_HOST", "host.docker.internal"), env("LL_PORT", "11435")))
+ANTHROPIC = urllib.parse.urlsplit(env("LL_ANTHROPIC_URL", "https://api.anthropic.com"))
+GIB = 1 << 30
+BUDGET = int(float(env("LL_MAX_MEMORY_GB", "480")) * GIB)
+STATUS_TTL = float(env("LL_STATUS_TTL", "2"))
+TIMEOUT = float(env("LL_UPSTREAM_TIMEOUT", "900"))
+
+# Hop-by-hop headers (RFC 9110 §7.6.1) plus the two the router rewrites itself.
+HOP = {"connection", "keep-alive", "proxy-connection", "proxy-authorization", "proxy-authenticate",
+       "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"}
+AUTH = {"authorization", "x-api-key"}
+
+
+def log(msg):
+    sys.stdout.write("%s ll-router: %s\n" % (time.strftime("%F %T"), msg))
+    sys.stdout.flush()
+
+
+def norm(name):
+    """Ollama's canonical name : `qwen3` and `qwen3:latest` are one model."""
+    return name if ":" in name else name + ":latest"
+
+
+def overrides():
+    out = {}
+    for item in env("LL_MODEL_GB", "").split(","):
+        name, _, gib = item.partition("=")
+        try:
+            out[norm(name.strip())] = int(float(gib) * GIB)
+        except ValueError:
+            pass
+    return out
+
+
+OVERRIDES = overrides()
+
+
+# ---------------------------------------------------------------- routing
+
+def is_local(model):
+    return isinstance(model, str) and model != "" and not model.startswith("claude-")
+
+
+def strip_blocks(body, drop):
+    """Remove the content blocks `drop` selects from the history. A message
+    left with no content keeps its blocks : an empty turn is a sure 400, the
+    unstripped one only maybe."""
+    n = 0
+    for m in body.get("messages") or []:
+        content = m.get("content") if isinstance(m, dict) else None
+        if not isinstance(content, list):
+            continue
+        kept = [b for b in content if not (isinstance(b, dict) and drop(b))]
+        if kept and len(kept) != len(content):
+            n += len(content) - len(kept)
+            m["content"] = kept
+    return n
+
+
+def unsigned_thinking(b):
+    return b.get("type") == "thinking" and not b.get("signature")
+
+
+def redacted_thinking(b):
+    return b.get("type") == "redacted_thinking"
+
+
+def connect(u):
+    if u.scheme != "https":
+        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=TIMEOUT)
+    cafile = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE") or None
+    ctx = ssl.create_default_context(cafile=cafile)
+    proxy = urllib.request.getproxies_environment().get("https")
+    if proxy and not urllib.request.proxy_bypass_environment(u.hostname):
+        p = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
+        c = http.client.HTTPSConnection(p.hostname, p.port or 80, timeout=TIMEOUT, context=ctx)
+        c.set_tunnel(u.hostname, u.port or 443)
+        return c
+    return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=TIMEOUT, context=ctx)
+
+
+# ---------------------------------------------------------------- in-flight local requests
+
+INFLIGHT = {}
+INFLIGHT_LOCK = threading.Lock()
+IDS = itertools.count(1)
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)) if t else None
+
+
+# ---------------------------------------------------------------- Ollama reads (cached)
+
+class OllamaView:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.at = 0.0
+        self.snap = None
+        self.show = {}           # (name, digest) → context length or None
+
+    def _call(self, method, path, body=None):
+        c = http.client.HTTPConnection(OLLAMA.hostname, OLLAMA.port, timeout=3)
+        try:
+            data = json.dumps(body).encode() if body is not None else None
+            c.request(method, path, body=data, headers={"content-type": "application/json"} if data else {})
+            r = c.getresponse()
+            raw = r.read()
+            if r.status != 200:
+                raise OSError("%s %s → HTTP %d" % (method, path, r.status))
+            return json.loads(raw)
+        finally:
+            c.close()
+
+    def _context(self, name, digest):
+        key = (name, digest)
+        if key not in self.show:
+            try:
+                info = self._call("POST", "/api/show", {"model": name}).get("model_info") or {}
+                ctx = next((v for k, v in info.items() if k.endswith(".context_length")), None)
+            except (OSError, ValueError, http.client.HTTPException):
+                return None      # not cached : retried on the next refresh
+            self.show[key] = ctx
+        return self.show[key]
+
+    def snapshot(self):
+        with self.lock:
+            now = time.time()
+            if self.snap is None or now - self.at >= STATUS_TTL:
+                try:
+                    tags = self._call("GET", "/api/tags").get("models") or []
+                    ps = self._call("GET", "/api/ps").get("models") or []
+                    for m in tags:
+                        m["_context"] = self._context(m.get("name", ""), m.get("digest"))
+                    self.snap = {"reachable": True, "error": None, "tags": tags, "ps": ps}
+                except (OSError, ValueError, http.client.HTTPException) as e:
+                    self.snap = {"reachable": False, "error": str(e) or type(e).__name__, "tags": [], "ps": []}
+                self.at = now
+            return self.snap
+
+
+VIEW = OllamaView()
+
+
+def unload_plan(name, fp, loaded, busy):
+    """What Ollama would evict to load `name`, budgeted on footprints (disk
+    size or override, never /api/ps alone). Eviction order approximates
+    Ollama's scheduler : idle before busy, soonest expiry first, then name."""
+    if name in loaded:
+        return [], True
+    need = fp.get(name, 0)
+    order = sorted(loaded, key=lambda n: (n in busy, loaded[n].get("expires_at") or "", n))
+    if need > BUDGET:
+        return order, False
+    used = sum(fp.get(n, loaded[n].get("size") or 0) for n in loaded)
+    out = []
+    for n in order:
+        if used + need <= BUDGET:
+            break
+        used -= fp.get(n, loaded[n].get("size") or 0)
+        out.append(n)
+    return out, True
+
+
+def status():
+    s = VIEW.snapshot()
+    with INFLIGHT_LOCK:
+        inflight = [dict(r) for r in INFLIGHT.values()]
+    loaded = {norm(m.get("name", "")): m for m in s["ps"]}
+    waiting = {r["model"] for r in inflight if not r["first_byte_at"]}
+    busy = {r["model"] for r in inflight}
+    fp, models = {}, []
+    for m in s["tags"]:
+        n = norm(m.get("name", ""))
+        fp[n] = OVERRIDES.get(n, m.get("size") or 0)
+    for m in s["tags"]:
+        n = norm(m.get("name", ""))
+        unloads, fits = unload_plan(n, fp, loaded, busy)
+        models.append({
+            "name": m.get("name"),
+            "size_bytes": m.get("size"),
+            "footprint_bytes": fp[n],
+            "footprint_source": "override" if n in OVERRIDES else "disk",
+            "context": m.get("_context"),
+            "loaded": n in loaded,
+            "loading": n in waiting and n not in loaded,
+            "unloads": unloads,
+            "fits": fits,
+        })
+    return {
+        "version": 1,
+        "router": {"port": PORT, "pid": os.getpid()},
+        "ollama": {"url": "http://%s:%s" % (OLLAMA.hostname, OLLAMA.port),
+                   "reachable": s["reachable"], "error": s["error"]},
+        "budget_bytes": BUDGET,
+        "budget_gib": BUDGET / GIB,
+        "models": models,
+        "loaded": [{"name": m.get("name"), "size_vram_bytes": m.get("size_vram"),
+                    "expires_at": m.get("expires_at"), "busy": norm(m.get("name", "")) in busy}
+                   for m in s["ps"]],
+        "inflight": [{"id": r["id"], "model": r["model"], "started_at": iso(r["started_at"]),
+                      "first_byte": bool(r["first_byte_at"]), "first_byte_at": iso(r["first_byte_at"])}
+                     for r in sorted(inflight, key=lambda r: r["id"])],
+        "queue": [],
+    }
+
+
+# ---------------------------------------------------------------- HTTP server
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "ll-router"
+
+    def log_message(self, *a):
+        pass
+
+    def read_body(self):
+        if "chunked" in self.headers.get("transfer-encoding", "").lower():
+            out = b""
+            while True:
+                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                if size == 0:
+                    while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                        pass
+                    return out
+                out += self.rfile.read(size)
+                self.rfile.readline()
+        n = int(self.headers.get("content-length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def reply(self, code, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.route()
+
+    do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_GET
+
+    def route(self):
+        try:
+            body = self.read_body()
+        except ValueError:
+            self.close_connection = True
+            return self.reply(400, {"type": "error", "error": {
+                "type": "invalid_request_error", "message": "ll-router: malformed request body framing"}})
+        if self.path == "/ll/ping":
+            return self.reply(200, {"pid": os.getpid()})
+        if self.path.split("?")[0] == "/ll/status":
+            return self.reply(200, status()) if self.command == "GET" else self.reply(405, {"error": "GET only"})
+        if self.path.startswith("/ll/"):
+            return self.reply(404, {"error": "unknown router path"})
+        model, doc = None, None
+        if self.command == "POST" and self.path.startswith("/v1/messages"):
+            try:
+                doc = json.loads(body)
+                model = doc.get("model") if isinstance(doc, dict) else None
+            except ValueError:
+                doc = None
+        local = is_local(model)
+        headers = [(k, v) for k, v in self.headers.items() if k.lower() not in HOP]
+        stripped = 0
+        if local:
+            headers = [(k, v) for k, v in headers if k.lower() not in AUTH]
+            stripped = strip_blocks(doc, redacted_thinking)
+        elif isinstance(doc, dict):
+            stripped = strip_blocks(doc, unsigned_thinking)
+        if stripped:
+            body = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
+        track = local and self.path.split("?")[0] == "/v1/messages"
+        self.forward(OLLAMA if local else ANTHROPIC, headers, body, model, track, stripped)
+
+    def forward(self, up, headers, body, model, track, stripped):
+        t0 = time.time()
+        rid = next(IDS)
+        if track:
+            with INFLIGHT_LOCK:
+                INFLIGHT[rid] = {"id": rid, "model": norm(model), "started_at": t0, "first_byte_at": None}
+        side = "ollama" if up is OLLAMA else "anthropic"
+        conn = None
+        status_code, sent = 0, 0
+        try:
+            try:
+                conn = connect(up)
+                conn.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
+                conn.putheader("Host", up.netloc)
+                for k, v in headers:
+                    conn.putheader(k, v)
+                if body or self.command in ("POST", "PUT", "PATCH"):
+                    conn.putheader("Content-Length", str(len(body)))
+                conn.endheaders(body or None)
+                r = conn.getresponse()
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                status_code = 502
+                where = "Ollama at %s" % up.netloc if side == "ollama" else "Anthropic (%s)" % up.netloc
+                self.reply(502, {"type": "error", "error": {
+                    "type": "api_error", "message": "ll-router: %s unreachable — %s" % (where, e)}})
+                return
+            status_code = r.status
+            self.send_response_only(r.status, r.reason)
+            for k, v in r.getheaders():
+                if k.lower() not in HOP:
+                    self.send_header(k, v)
+            length = r.getheader("content-length")
+            no_body = self.command == "HEAD" or r.status in (204, 304) or 100 <= r.status < 200
+            chunked = length is None and not no_body
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            elif length is not None:
+                self.send_header("Content-Length", length)
+            self.end_headers()
+            self.wfile.flush()
+            if no_body:
+                return
+            while True:
+                chunk = r.read1(65536)
+                if not chunk:
+                    break
+                if track and not sent:
+                    with INFLIGHT_LOCK:
+                        INFLIGHT[rid]["first_byte_at"] = time.time()
+                sent += len(chunk)
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk) if chunked else chunk)
+                self.wfile.flush()
+            if chunked:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            elif length is not None and sent < int(length):
+                self.close_connection = True
+                log("upstream %s cut the body short (%d of %s B)" % (side, sent, length))
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True      # the client went away : the upstream is closed below
+        except (OSError, http.client.HTTPException) as e:
+            self.close_connection = True      # upstream broke mid-body : the client sees a cut stream
+            log("upstream %s broke mid-response: %s" % (side, e))
+        finally:
+            if conn:
+                conn.close()
+            if track:
+                with INFLIGHT_LOCK:
+                    INFLIGHT.pop(rid, None)
+            log("%s %s %s model=%s → %d (%d B, %.2fs%s)" % (
+                side, self.command, self.path, model, status_code, sent, time.time() - t0,
+                ", %d thinking block(s) stripped" % stripped if stripped else ""))
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def serve():
+    try:
+        srv = Server(("127.0.0.1", PORT), Handler)
+    except OSError as e:
+        log("cannot listen on 127.0.0.1:%d — %s" % (PORT, e))
+        return 1
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown).start())
+    log("listening on 127.0.0.1:%d → Anthropic %s, Ollama %s:%s, budget %g GiB"
+        % (PORT, ANTHROPIC.netloc, OLLAMA.hostname, OLLAMA.port, BUDGET / GIB))
+    srv.serve_forever()
+    return 0
+
+
+# ---------------------------------------------------------------- settings.json pointing
+
+def settings_path():
+    return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
+
+
+def edit_settings(fn):
+    """Load settings.json, apply fn(settings) → changed?, write atomically.
+    Returns True (written), False (nothing to change), None (could not read or
+    write). An unreadable file is never rewritten : the user's settings win."""
+    path = os.path.realpath(settings_path())     # a symlinked settings.json stays a link
+    try:
+        with open(path) as f:
+            s = json.load(f)
+    except FileNotFoundError:
+        s = {}
+    except (OSError, ValueError) as e:
+        log("settings.json unreadable (%s) — left untouched" % e)
+        return None
+    if not isinstance(s, dict) or not fn(s):
+        return False
+    tmp = "%s.ll-router.%d" % (path, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w") as f:
+            json.dump(s, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        if os.path.exists(path):
+            os.chmod(tmp, os.stat(path).st_mode & 0o777)
+        os.replace(tmp, path)
+    except OSError as e:
+        log("settings.json not written (%s)" % e)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return None
+    return True
+
+
+def router_url():
+    return "http://127.0.0.1:%d" % PORT
+
+
+def point():
+    """settings.json env → the router. A foreign ANTHROPIC_BASE_URL is kept."""
+    def fn(s):
+        e = s.get("env")
+        if not isinstance(e, dict):
+            e = s["env"] = {}
+        cur = e.get("ANTHROPIC_BASE_URL")
+        if cur and cur != e.get("LL_ROUTER_URL"):
+            log("settings.json env.ANTHROPIC_BASE_URL is %s (not the router's) — not pointing" % cur)
+            return False
+        if cur == router_url() and e.get("LL_ROUTER_URL") == cur:
+            return False
+        e["ANTHROPIC_BASE_URL"] = e["LL_ROUTER_URL"] = router_url()
+        return True
+    if edit_settings(fn):
+        log("settings.json env.ANTHROPIC_BASE_URL → %s" % router_url())
+
+
+def unpoint():
+    """Remove the router's pointing — only the router's own (LL_ROUTER_URL twin).
+    Returns False when a pointing of the router's may still be in place."""
+    def fn(s):
+        e = s.get("env")
+        if not isinstance(e, dict) or "LL_ROUTER_URL" not in e:
+            return False
+        if e.get("ANTHROPIC_BASE_URL") in (None, e["LL_ROUTER_URL"]):
+            e.pop("ANTHROPIC_BASE_URL", None)
+        e.pop("LL_ROUTER_URL")
+        if not e:
+            del s["env"]
+        return True
+    done = edit_settings(fn)
+    if done:
+        log("settings.json env.ANTHROPIC_BASE_URL removed — Claude sessions go to Anthropic directly")
+    return done is not None
+
+
+# ---------------------------------------------------------------- supervisor
+
+GIVE_UP_CRASHES = 5        # in GIVE_UP_WINDOW seconds
+GIVE_UP_WINDOW = 60
+BACKOFF = float(env("LL_ROUTER_BACKOFF", "1"))
+REASSERT = float(env("LL_ROUTER_REASSERT", "30"))
+
+
+def listening(child, timeout):
+    """True once `child` itself answers on the port — not merely someone."""
+    end = time.time() + timeout
+    while time.time() < end and child.poll() is None:
+        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=1)
+        try:
+            c.request("GET", "/ll/ping")
+            if json.loads(c.getresponse().read()).get("pid") == child.pid:
+                return True
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            pass
+        finally:
+            c.close()
+        time.sleep(0.1)
+    return False
+
+
+def give_up(reason):
+    if unpoint():
+        after = "New Claude sessions go to Anthropic directly; reopen the running ones."
+    else:
+        after = "settings.json could NOT be un-pointed: remove env.ANTHROPIC_BASE_URL by hand."
+    msg = "ll-router stopped (%s). %s Log: %s" % (reason, after, env("LL_ROUTER_LOG", "/tmp/ll-router.log"))
+    log(msg)
+    try:
+        subprocess.run(["notify", "send", msg[:200], "--title", "ll-router"], timeout=5,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def supervise():
+    pidfile = env("LL_ROUTER_PIDFILE", "/tmp/ll-router.pid")
+    fd = os.open(pidfile, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log("already running (pid %s)" % open(pidfile).read().strip())
+        return 0
+    os.ftruncate(fd, 0)
+    os.write(fd, str(os.getpid()).encode())
+
+    state = {"stop": False, "child": None}
+
+    def on_term(*_):
+        state["stop"] = True
+        if state["child"] and state["child"].poll() is None:
+            state["child"].terminate()
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+
+    crashes = []
+    while not state["stop"]:
+        child = state["child"] = subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve"],
+                                                  stdin=subprocess.DEVNULL)
+        if state["stop"]:           # TERM landed while the child was being spawned
+            child.terminate()
+        log("serve started (pid %d)" % child.pid)
+        while child.poll() is None and not state["stop"]:
+            if listening(child, min(REASSERT, 10)):
+                point()            # also re-asserts it if another writer dropped the key
+                try:
+                    child.wait(timeout=REASSERT)
+                except subprocess.TimeoutExpired:
+                    pass
+        rc = child.wait()
+        if state["stop"]:
+            break
+        now = time.time()
+        crashes = [t for t in crashes if now - t < GIVE_UP_WINDOW] + [now]
+        log("serve exited (rc %s), crash %d/%d in %ds" % (rc, len(crashes), GIVE_UP_CRASHES, GIVE_UP_WINDOW))
+        if len(crashes) >= GIVE_UP_CRASHES:
+            give_up("%d crashes in %ds" % (len(crashes), GIVE_UP_WINDOW))
+            return 1
+        delay = min(BACKOFF * 2 ** (len(crashes) - 1), 10)
+        end = time.time() + delay
+        while time.time() < end and not state["stop"]:
+            time.sleep(0.05)
+    unpoint()
+    log("supervisor stopped")
+    return 0
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "serve"
+    if cmd == "serve":
+        return serve()
+    if cmd == "supervise":
+        return supervise()
+    if cmd == "unpoint":
+        unpoint()
+        return 0
+    sys.stderr.write(__doc__)
+    return 0 if cmd in ("-h", "--help", "help") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

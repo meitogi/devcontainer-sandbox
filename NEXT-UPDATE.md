@@ -28,7 +28,14 @@ Paths that do NOT require a bump, per `RELEASING.md` step 2: docs (`*.md`),
 ## Pending
 
 Everything up to the `v1.17.5` tag shipped in 1.17.5; its annotation lists
-what that release carried. Nothing since.
+what that release carried. Since then:
+
+- **Model router (opt-in)** — `bin/ll-router` + `post-start.d/87-ll-router.sh`.
+  With `LL_ROUTER=1` in `.devcontainer/.env`, one Claude Code session can use
+  Claude models (to Anthropic, untouched) and Ollama models (auth headers
+  removed) side by side ; `GET /ll/status` reports installed, loaded and loading
+  models and what a load would evict. Off by default : nothing changes without
+  the key. Knowledge sheet : `ollama-local.md`, « Model router ».
 
 ## Known defects a release should carry, not yet committed
 

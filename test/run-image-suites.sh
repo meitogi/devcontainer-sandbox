@@ -85,11 +85,12 @@ HOOKS=$(docker run --rm "$IMG" bash -lc '
 # post-start went from 20 to 19 when 70-gh-auth-check.sh was removed, then
 # back to 20 with 95-boot-summary.sh (the boot closing panel), then 21 with
 # 56-creds-watch.sh (token propagation between containers), then 22 with
-# 58-vscode-logs-mirror.sh (the server's logs out of the container).
-eq "devc-hook fragments on-create/post-create/post-start" "$HOOKS" "2/4/22"
+# 58-vscode-logs-mirror.sh (the server's logs out of the container), then 23
+# with 87-ll-router.sh (the opt-in model router).
+eq "devc-hook fragments on-create/post-create/post-start" "$HOOKS" "2/4/23"
 
 echo "  — workspace-free integrations (a project ships no shell plumbing) —"
-for b in sync-creds creds-watch sync-skills install-extensions session-hibernate vscode-logs-mirror; do
+for b in sync-creds creds-watch sync-skills install-extensions session-hibernate vscode-logs-mirror ll-router; do
   docker run --rm "$IMG" test -x "/usr/local/bin/$b" \
     && ok "/usr/local/bin/$b baked" || ko "/usr/local/bin/$b missing"
 done

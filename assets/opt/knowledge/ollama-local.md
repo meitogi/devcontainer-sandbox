@@ -28,6 +28,7 @@
 - [Troubleshooting](#troubleshooting)
 - [Capture & replay (mitmproxy debug addon)](#capture--replay-mitmproxy-debug-addon)
 - [Audit & observability — confirm Claude is hitting Ollama, not the cloud](#audit--observability--confirm-claude-is-hitting-ollama-not-the-cloud)
+- [Model router — cloud and local models in one session (opt-in)](#model-router--cloud-and-local-models-in-one-session-opt-in)
 - [Canonical links](#canonical-links)
 
 ---
@@ -996,6 +997,77 @@ Note : if you didn't do the `ollama cp` aliasing block (see
 [Default model name mapping](#default-model-name-mapping--ollama-cp-recommended)),
 local mode will refuse with a 404 model not found, which is itself
 a clear signal you're hitting Ollama.
+
+## Model router — cloud and local models in one session (opt-in)
+
+Everything above switches the whole container to Ollama, one mode at a time.
+The router keeps the subscription as the default path and adds the Ollama
+models beside it : `bin/ll-router` listens on `127.0.0.1:${LL_ROUTER_PORT:-25010}`
+and routes each request by its body's `model`.
+
+| `model` | Goes to | What changes on the way |
+|---|---|---|
+| `claude-*` | `api.anthropic.com` | Nothing — headers (OAuth token included) and bytes — except `thinking` blocks **without** a signature (a local model's, left in the history), removed because Anthropic answers them 400 « Invalid `signature` ». |
+| anything else | Ollama, `http://${LL_HOST:-host.docker.internal}:${LL_PORT:-11435}` | `Authorization` and `x-api-key` removed : **the subscription token never reaches Ollama**. `redacted_thinking` blocks (opaque, Anthropic-only) removed. |
+| no model, other paths | `api.anthropic.com` | Nothing. |
+
+The CLI resolves its aliases (`opus`, `sonnet`, `opusplan`, `opus[1m]` …) to
+`claude-*` ids before the request leaves, so only full ids reach the router.
+Responses stream through as they arrive. The upstream to Anthropic honours
+`HTTPS_PROXY` / `NO_PROXY` and `SSL_CERT_FILE` (strict mode's mitmproxy and its
+CA) ; Ollama is reached directly. The CLI reaches the router without the proxy :
+strict mode's `NO_PROXY` already holds `127.0.0.0/8`.
+
+**Switch** — `LL_ROUTER=1` in `.devcontainer/.env`, read from the file at every
+start (a Reopen is enough). `post-start.d/87-ll-router.sh` then starts
+`ll-router supervise`. Not started when `ANTHROPIC_BASE_URL` is set in `.env`
+(the whole-container modes above) : one or the other.
+
+**How the CLI finds it** — once the router answers, the supervisor writes
+`env.ANTHROPIC_BASE_URL` (and its twin `env.LL_ROUTER_URL`, the ownership mark)
+into `~/.claude/settings.json`. Settings `env` reaches every CLI the container
+starts — the extension's and the terminal's — without a rebuild, which neither
+the container env (fixed at create) nor `claudeCode.environmentVariables`
+(extension only, host-side settings) can do. A session reads it when it starts :
+reopen the ones already running. A foreign `ANTHROPIC_BASE_URL` is never
+overwritten.
+
+**If it dies** — the supervisor restarts it (backoff 1 s → 10 s) and re-asserts
+the pointing every 30 s. Five crashes within 60 s : it gives up, removes the
+pointing (new sessions go to Anthropic directly), and says so through
+`notify send` and `/tmp/ll-router.log`. Stopping it (`LL_ROUTER` off, then a
+restart, or `kill` on the pid in `/tmp/ll-router.pid`) removes the pointing too.
+A session left pointed at a dead port gets « Connection refused » errors : reopen it.
+
+**`GET /ll/status`** — JSON, for the picker and `claude-ll` :
+
+| Field | Content |
+|---|---|
+| `ollama` | `url`, `reachable`, `error` — Ollama down is `reachable: false`, never an HTTP error |
+| `models[]` | per installed model : `name`, `size_bytes` (disk), `footprint_bytes` + `footprint_source` (`disk` / `override`), `context` (from `/api/show`), `loaded`, `loading`, `unloads` (what loading it would evict), `fits` |
+| `loaded[]` | `/api/ps` : `name`, `size_vram_bytes`, `expires_at`, `busy` |
+| `inflight[]` | the router's local requests : `id`, `model`, `started_at`, `first_byte`, `first_byte_at`. No first byte and not in `/api/ps` = **loading** (`/api/ps` lists a model only once loaded). |
+| `budget_bytes`, `budget_gib` | `LL_MAX_MEMORY_GB`, default 480 (GiB) |
+| `queue` | reserved, always `[]` |
+
+Ollama reads are cached `LL_STATUS_TTL` seconds (default 2) ; `/api/show` once per model digest.
+
+**Memory budget** — a model's footprint is its on-disk size from `/api/tags`,
+never `/api/ps`'s `size_vram` alone (a model that keeps tables on SSD reports a
+fraction of what it takes). Override per model in `.env` :
+`LL_MODEL_GB=deepseek-v41-flash=459,qwen3:8b=6` (GiB, same unit as the budget ;
+a name without tag means `:latest`). `unloads` evicts loaded models, idle before
+busy, soonest `expires_at` first, until the new one fits ; a model larger than
+the budget is `fits: false` and evicts everything. This approximates Ollama's
+scheduler — it ignores `OLLAMA_MAX_LOADED_MODELS` and KV-cache growth.
+
+| `.env` key | Default |
+|---|---|
+| `LL_ROUTER` | off — `1` enables |
+| `LL_ROUTER_PORT` | `25010` |
+| `LL_HOST` / `LL_PORT` | `host.docker.internal` / `11435` |
+| `LL_MAX_MEMORY_GB` | `480` |
+| `LL_MODEL_GB` | none |
 
 ## Canonical links
 

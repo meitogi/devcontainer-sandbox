@@ -181,6 +181,13 @@ run "session-hibernate (sleep, wake, keep-awake rules, low memory)" "$HAS_GNU" \
     "needs /proc -> run it in the container" \
     bash test/session-hibernate.test.sh
 
+# The model router against a mock Ollama and a mock Anthropic (plain, and TLS
+# behind a CONNECT proxy), its supervisor and post-start.d/87, on a tmp
+# CLAUDE_CONFIG_DIR. Needs openssl for the mock CA, curl and jq.
+run "ll-router (routing, token strip, thinking strip, streaming, status, supervisor, hook 87)" "$HAS_GNU" \
+    "needs GNU coreutils + bash 4 -> run it in the container" \
+    bash test/ll-router.test.sh
+
 # The agent browser's control channel: the container command, the host and
 # sidecar supervisors against a fake Chromium, then the proxy's node tests.
 run "agent-browser (channel, routing, supervisors, proxy policy)" "$HAS_GNU" \

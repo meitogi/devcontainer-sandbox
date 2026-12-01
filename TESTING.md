@@ -1,6 +1,6 @@
 # Image test catalogue
 
-**909 assertions**, each documented twice: what it protects, in plain
+**1009 assertions**, each documented twice: what it protects, in plain
 language and with no prerequisites — then the mechanism, for whoever touches
 the code.
 
@@ -61,6 +61,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`session-signals`](#session-signals) | container | 6 | do the two clock-watching hooks still propose, and stay silent otherwise? |
 | [`devc-sweep`](#devc-sweep) | container | 58 | can the container reclaim its own disk without touching anything still in use? |
 | [`session-hibernate`](#session-hibernate) | container | 32 | does an idle session sleep and wake as the same session, and never while it is working? |
+| [`ll-router`](#ll-router) | container | 99 | can one session use Claude and Ollama models without the subscription token ever reaching Ollama, and does a dead router never silently strand cloud sessions? |
 | [`worktree-guard`](#worktree-guard) | container | 5 | does every `git worktree add` land under `.claude/worktrees/`? |
 | [`notify-cli`](#notify-cli) | container | 19 | does `notify send` append exactly the contract's `send` line, and refuse everything else? |
 | [`agent-browser`](#agent-browser) | container | 122 | can the agent get a browser of its own — or two at once — reach only what the project allows, look the same headless, and hand it to the user? |
@@ -68,7 +69,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`agent-browser-live`](#agent-browser-live) | host | 9 | …and does the proxy hold in front of a real Chromium, with visual-loop's own client — and can that client play a game through it, and draw the menu-bar icon? |
 | [`overlay`](#overlay) | container | 110 | who wins when two layers give the same file? |
 | [`overlay` §4](#overlay-4) | host | 9 | …and against the real image? |
-| [`image`](#image) | host | 58 | does the image contain what we think it does? |
+| [`image`](#image) | host | 59 | does the image contain what we think it does? |
 | [`privilege`](#privilege) | host | 29 | can `node` widen the firewall itself? |
 | [`escalation`](#escalation) | host | 18 | can `node` stop being `node`? |
 | [`capability-guard`](#capability-guard) | host | 13 | when the firewall cannot start, does it say what is actually missing? |
@@ -77,7 +78,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`port-gate strict`](#port-gate-strict) | host | 24 | …and the same, with mitmproxy in the path? |
 | [`extend`](#extend) | host | 34 | and if someone builds from ours? |
 
-The twenty rows above make up the total of **942**, and nothing else counts
+The twenty rows above make up the total of **1042**, and nothing else counts
 toward it: that is the definition of "one complete pass". The figures count
 *documented* claims — the rows of the tables below — not the lines a run
 prints: a table row covering "one assertion per shipped binary" is one claim
@@ -153,7 +154,7 @@ are cheapest.
 | Assertion | What it guarantees | Mechanism |
 |---|---|---|
 | top-level entries are exactly the manifest | Nothing appears or disappears at the root without a deliberate decision. A forgotten draft doesn't ship in a public image. | Root `ls` compared to a literal `EXPECTED_TOP` list. |
-| bin/ holds exactly the 25 shipped binaries | The shipped toolbox is the one we think it is — no extra script, none missing. | `ls bin` compared to `EXPECTED_BIN`. |
+| bin/ holds exactly the 26 shipped binaries | The shipped toolbox is the one we think it is — no extra script, none missing. | `ls bin` compared to `EXPECTED_BIN`. |
 | assets/opt holds exactly hooks knowledge shell-init.sh skills zshrc | The source tree of `/opt/devcontainer/base` is frozen — the image adds `docs/` there from the repo root, and the image suite freezes that side. | `ls assets/opt` compared to a list. |
 | etc-firewall holds exactly addons dnsmasq.conf domains.d policy.d tests | Same for the shipped firewall config. | `ls assets/etc-firewall` compared to a list. |
 
@@ -193,7 +194,7 @@ And the two exceptions:
 |---|---|---|
 | on-create.d has 2 fragments | The number of startup steps is known and intended; none gets added by accident. | `find … -name '*.sh' \| wc -l`. |
 | post-create.d has 4 fragments | Same. | Same. |
-| post-start.d has 21 fragments | Same — it's the busiest phase. | Same. |
+| post-start.d has 23 fragments | Same — it's the busiest phase. | Same. |
 | the doc the boot panel links to exists | The panel prints a URL to whoever just got a warning; a link into the repository is only as good as the file at the end of it. | `docs/boot-warnings.md` and `docs/index.md` present, and `bin/boot-summary` names that exact file. |
 | no lifecycle fragment draws a box | One fact, one line. Five fragments used to draw a `╔═══╗` each, independently, so they stacked — and the update probe spent eight framed lines on a single fact. The frame belongs to the boot panel, and the panel is `bin/boot-summary`, not a fragment. | `grep -r '╔' assets/opt/hooks/`: no hit. |
 | skills/ has 10 dirs and no loader script | The shipped skill set is frozen, and the single-layer v2 loader cannot come back at the skills-layer root. | Directory count + absence of the script. |
@@ -799,6 +800,57 @@ Mutation-checked: dropping the background-task, pending-request, swallow or
 
 ---
 
+## `ll-router` — Claude and Ollama models behind one base URL {#ll-router}
+
+**99 assertions · container · [`test/ll-router.test.sh`](test/ll-router.test.sh)**
+
+`bin/ll-router` sits behind the CLI's `ANTHROPIC_BASE_URL` and routes each
+request by its `model` : `claude-*` to Anthropic untouched, anything else to
+Ollama with the auth headers removed. The defect it can cause is the
+subscription token leaving for Ollama, or a cloud session pointed at a port
+nobody answers — so every routing case reads what the mock on the far side
+**received** (headers and body logged verbatim), and every pointing case reads
+`settings.json` back. Mocks : Ollama (native `/api/*` + `/v1/messages`),
+Anthropic in plain HTTP, and Anthropic in TLS with a throwaway CA behind a
+CONNECT proxy (strict mode's shape). `CLAUDE_CONFIG_DIR` is a tmp dir ; the
+real `~/.claude` is never read.
+
+| Assertion | What it guarantees | Mechanism |
+|---|---|---|
+| a claude-* model is answered by Anthropic (+7) | The subscription path is unchanged : same body bytes, same `Authorization`, `x-api-key`, `anthropic-beta` ; only `Host` is the upstream's. | sha256 of the body on the mock vs the file sent ; headers read on the mock. |
+| a non-Claude model is answered by Ollama (+6) | **The subscription token never reaches Ollama.** | `authorization` and `x-api-key` absent on the Ollama mock, and neither the token nor `sk-ant` anywhere in its log. |
+| count_tokens follows the model (+2) | The side request goes where the turn goes, token rule included. | `/v1/messages/count_tokens` on each mock. |
+| any other path goes to Anthropic (+2) | Paths the router does not know are a transparent proxy, query string and token intact ; a body with no model too. | `GET /v1/models?limit=5`, `{"messages":[]}`. |
+| chunked body, duplicate mixed-case auth headers (+1) | Header casing and request framing open no side door for the token. | `AUTHORIZATION`, `authorization`, `X-Api-Key`, `x-api-key` with `Transfer-Encoding: chunked` : body intact on Ollama, no token. |
+| malformed chunked framing gets a 400 | A broken request is answered, not dropped with a traceback. | Raw socket, chunk size `zz`. |
+| unsigned thinking removed towards Anthropic (+1) | Back from a local turn, the first cloud call is not a 400 « Invalid signature » plus a retry. Signed `thinking` and `redacted_thinking` are kept. | Three assistant turns : signed + redacted, no signature, empty signature ; block types read on the mock. |
+| redacted_thinking removed towards Ollama (+0) | Opaque Anthropic blocks do not reach a model that cannot read them ; readable thinking stays. | Same history, local model. |
+| a thinking-only turn is left whole | Stripping never produces an empty turn (a sure 400). | Body on the mock = body sent. |
+| SSE streams through, both sides (+3) | **No buffering** : the first event reaches the client before the upstream sends its last. | Mock gaps of 1 s between three events ; first event < 0.8 s, total ≥ 1.9 s. |
+| status lists models, loaded, context, budget (+10) | The picker reads one JSON with everything : installed (`/api/tags`), loaded (`/api/ps`), context (`/api/show`), budget 480 GiB, footprint = disk size, unload plans, empty `queue` and `inflight`. | Fixture : 400 / 100 / 5 GiB models, the 400 loaded. |
+| Ollama reads are cached (+1) | Polling the status does not hammer Ollama. | `/api/tags` count unchanged after two polls inside the TTL ; `/api/show` once per digest. |
+| loading = in flight, no first byte (+5) | « Loading » exists although `/api/ps` hides a loading model ; it clears once answered. | Mock holds the first byte 2 s ; status read during and after. |
+| streaming is not loading | A model already answering is not shown as loading. | `first_byte: true`, `loading: false` mid-stream. |
+| LL_MAX_MEMORY_GB and LL_MODEL_GB (+5) | Budget and per-model footprint are settable ; an untagged name means `:latest` ; a model over the budget is `fits: false` ; a loaded one stays plain loaded. | Status under different env. |
+| eviction order | Only as many models as needed are evicted, soonest expiry first. | Two loaded, one needs room for one. |
+| Ollama down (+5) | **A clear state, not an exception** : status 200 `reachable: false` with the reason ; a local turn gets a 502 Anthropic-shaped error naming Ollama ; nothing stays in flight. | Router pointed at a closed port. |
+| strict mode : proxy + CA (+4) | The Anthropic upstream goes through `HTTPS_PROXY` as a CONNECT to the real host and trusts `SSL_CERT_FILE` ; Ollama does not go through the proxy ; without the CA the call fails (verification is on). | TLS mock with a throwaway CA, CONNECT proxy logging its request line. |
+| supervise points settings.json (+3) | Once the router answers, `env.ANTHROPIC_BASE_URL` points at it, the user's keys kept ; one supervisor per container. | tmp `CLAUDE_CONFIG_DIR`, pidfile flock. |
+| a killed router is restarted ; a dropped pointing is re-asserted (+1) | A crash or another writer of settings.json does not leave sessions unrouted. | `kill -9` the child, `/ll/ping` answers a new pid ; key deleted, back within the re-assert period. |
+| a stopped supervisor un-points (+2) | Stopping it leaves settings.json as the user had it. | `env` back to `{"FOO":"1"}`, port closed. |
+| a foreign ANTHROPIC_BASE_URL is never touched (+1) | Someone else's base URL is neither overwritten nor removed. | `http://ollama.internal:11434` in settings, before and after. |
+| port taken : gives up loudly (+2) | **Never a cloud session pointed at a dead port without a signal** : five crashes, no pointing at the squatter, a `notify` line. | A listener on the port ; `crash 5/5` in the log, a queue line in `NOTIFY_QUEUE_DIR`. |
+| give-up with settings.json unreadable (+1) | The notice never claims sessions are back on Anthropic when the pointing could not be removed ; the user's file is not rewritten. | Invalid JSON in settings.json, port squatted : `could NOT be un-pointed` in the notify line, file bytes unchanged. |
+| a symlinked settings.json stays a link | Un-pointing writes through the link instead of replacing it. | `unpoint` on a symlink : still `-L`, target's `env` gone. |
+| post-start.d/87 disabled (+2) | Off by default : settings.json byte-identical, no supervisor. | `.env` with the key commented. |
+| post-start.d/87 enabled (+3) | `LL_ROUTER=1` starts it with `.env`'s values, points settings, and a second run starts nothing. | `LL_MAX_MEMORY_GB="500"` (quoted) read back from the status. |
+| post-start.d/87 disabled again (+2) | Turning it off stops the router and restores settings.json's bytes ; a leftover pointing with no supervisor is removed. | sha256 of settings.json. |
+| local Ollama mode in .env (+1) | The router and the whole-container mode never stack. | `ANTHROPIC_BASE_URL=` in `.env` : not started. |
+
+The `(+n)` after a row counts the further printed assertions it covers.
+
+---
+
 ## `worktree-guard` — one place for worktrees {#worktree-guard}
 
 **5 assertions · container · [`test/worktree-guard.test.sh`](test/worktree-guard.test.sh)**
@@ -1321,7 +1373,7 @@ repo's scripts. Requires Docker.
 
 ## `image` — the actually-built image {#image}
 
-**58 assertions · host, Docker · [`test/run-image-suites.sh`](test/run-image-suites.sh)**
+**59 assertions · host, Docker · [`test/run-image-suites.sh`](test/run-image-suites.sh)**
 
 Up to here everything was about the **code**. Here we interrogate the
 **artifact**: what got built, then what happens when you actually start it.
@@ -1341,6 +1393,7 @@ Up to here everything was about the **code**. Here we interrogate the
 | inotifywait baked | creds-watch reacts to a write in under a second instead of falling back to its 5 s poll. | `command -v inotifywait`. |
 | /usr/local/bin/sync-skills baked | The skill installer is shipped. | File present. |
 | /usr/local/bin/install-extensions baked | The extension installer is shipped. | File present. |
+| /usr/local/bin/ll-router baked | The model router post-start.d/87 starts when `LL_ROUTER=1` is shipped. | Executable bit. |
 | baked shell-init.sh present | **A project has no shell plumbing of its own to provide**: it's all in the image. | File present. |
 | .zshrc falls back to the baked shell-init | And the shell uses it automatically, with no configuration. | `.zshrc` content. |
 | interactive zsh loads OMZ + theme | The terminal is really configured on open. | Interactive shell launched, variables measured. |
