@@ -422,7 +422,10 @@ Under the local profile the procedure is lighter :
 - Size every session by the local rule (context, minutes, a test
   command, the files to read) — the session count follows from it.
 - Every prompt written carries the local Model line, the local
-  self-check and the local sub-agents block, never a Claude ladder.
+  self-check and the local sub-agents block, never a Claude ladder. The
+  Model line names the session's model : `<id>-nothink` (reasoning off)
+  for a session that carries out a described task, `<id>` for one that
+  explores or decides — `$T/model-rendering.md` § Local profile.
 
 The profile follows the model **running** `/prepare-plan` : a Claude
 model scaffolding work for a local one still writes Claude ladders.

@@ -100,14 +100,21 @@ line, the legend line and the sub-agents block above. `<id>` is the model
 id named in the system prompt, written as is. No tier, no ladder, no
 degraded-mode sentence.
 
+`<run-id>` is the name the session runs on, chosen per session
+([MODELS.md § Local models](../MODELS.md#local-models), « Reasoning ») :
+`<id>-nothink` (the same model, reasoning off) when the prompt already
+says what to do — files, steps, a test command ; `<id>` when the session
+must choose an approach, explore, or runs `/prepare-plan`. `<id>` itself
+never carries `-nothink` : strip it if the running model's id does.
+
 1. `{{model_line}}` — the Model line, then the self-check block :
 
    ```
-   > **Model : local — <id>** (sized for a local model : ≤ 50k tokens of context, ~15 min alone — prepare-plan MODELS.md § Local models). Start it with `LL_MODEL=<id> claude-ll`, or `/model <id>` behind the model router ; an execution session may add `LL_THINKING=off`, a `/prepare-plan` session keeps thinking on.
+   > **Model : local — <run-id>** (sized for a local model : ≤ 50k tokens of context, ~15 min alone — prepare-plan MODELS.md § Local models). Pick `<run-id>` in the model picker or with `/model <run-id>` ; from a terminal, `claude-ll --model <run-id>` (`LL_MODEL=<run-id> claude-ll` on the Mac Studio).
 
    **Model self-check (first action)** : this prompt is sized for the
-   local model `<id>` — there is no ladder and nothing to ask. Any model
-   may run it : proceed. On a model other than `<id>`, name it in this
+   local model `<run-id>` — there is no ladder and nothing to ask. Any model
+   may run it : proceed. On a model other than `<run-id>`, name it in this
    session's LOG entry. Local-profile directives :
    - Read the files listed under « Files to read » ; go beyond them only
      when one of them points there.
@@ -118,8 +125,8 @@ degraded-mode sentence.
      LOG.md (done, next step, files involved) and stop.
    ```
 
-2. `{{model_line_short}}` : `local — <id>` ; the STATUS Model cell
-   (`{{model_tier_cell}}`) : `local (<id>)`.
+2. `{{model_line_short}}` : `local — <run-id>` ; the STATUS Model cell
+   (`{{model_tier_cell}}`) : `local (<run-id>)`.
 
 3. `{{tier_legend}}` — one line, alone :
 

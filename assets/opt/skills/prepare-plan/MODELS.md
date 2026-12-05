@@ -277,7 +277,7 @@ same rule until it is measured.
 | Files to read | **named in the prompt** (`Files to read :`) | the real cases re-explored the codebase after each compaction, 20–30 min each time |
 | Check | a test command in the DoD | — |
 | Near ~80k tokens | commit what passes, write the state to LOG.md, stop | — |
-| Reasoning | execution sessions may run with `LL_THINKING=off` ; a `/prepare-plan` session keeps it | thinking off : 9/9 execution tasks in about half the time, but 0/3 scaffolds ; effort low : 8/9, 2/3 scaffolds (3 runs per task) |
+| Reasoning | a session whose prompt says what to do (files, steps, test command) runs on **`<id>-nothink`** — the same model, reasoning off, a name the mac-studio gateway understands (`/model`, the model picker, `claude-ll --model`) ; a session that chooses an approach or explores, and `/prepare-plan`, run on `<id>` | thinking off : 9/9 execution tasks in about half the time, but 0/3 scaffolds ; effort low : 8/9, 2/3 scaffolds (3 runs per task) |
 | Sub-agents | **none** | every sub-agent is the same local model on the same slots (`CLAUDE_CODE_SUBAGENT_MODEL` under `claude-ll`) ; none of the measured local sessions called one |
 
 Why this profile and no ladder : on the version before it, the local

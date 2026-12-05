@@ -40,7 +40,8 @@ what that release carried. Since then:
   model (Ollama through `claude-ll`, local mode or the router) is no longer
   « below the ladder » : the skill applies a local profile instead (no tiers,
   sessions ≤ 50k tokens and ~15 min with the files to read named, no
-  sub-agents, `LL_THINKING=off` hint for execution sessions), measured on
+  sub-agents ; an execution session's Model line names `<id>-nothink`, the
+  same model with reasoning off, selectable in the model picker), measured on
   `deepseek-v41-flash`. `MODELS.md` § Local models, `model-rendering.md`
   § Local profile ; `session.md` DoD item 4 names the next-prompt author
   from the sub-agents block.
