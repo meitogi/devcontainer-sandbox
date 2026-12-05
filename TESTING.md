@@ -62,6 +62,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`devc-sweep`](#devc-sweep) | container | 58 | can the container reclaim its own disk without touching anything still in use? |
 | [`session-hibernate`](#session-hibernate) | container | 32 | does an idle session sleep and wake as the same session, and never while it is working? |
 | [`ll-router`](#ll-router) | container | 99 | can one session use Claude and Ollama models without the subscription token ever reaching Ollama, and does a dead router never silently strand cloud sessions? |
+| [`claude-ll`](#claude-ll) | container | 53 | does a local-model session start from zero — own profile, tunnel address, context from `num_ctx` — and refuse, loudly, to evict a loaded model or load one that cannot fit without being told? |
 | [`worktree-guard`](#worktree-guard) | container | 5 | does every `git worktree add` land under `.claude/worktrees/`? |
 | [`notify-cli`](#notify-cli) | container | 19 | does `notify send` append exactly the contract's `send` line, and refuse everything else? |
 | [`agent-browser`](#agent-browser) | container | 122 | can the agent get a browser of its own — or two at once — reach only what the project allows, look the same headless, and hand it to the user? |
@@ -800,6 +801,26 @@ Mutation-checked: dropping the background-task, pending-request, swallow or
 
 ---
 
+## `claude-ll` — Claude Code on a local Ollama model, in its own profile {#claude-ll}
+
+**53 assertions · container · [`test/claude-ll.test.sh`](test/claude-ll.test.sh)**
+
+`bin/claude-ll` launches the CLI against an Ollama reached at `LL_HOST:LL_PORT`
+(the Studio's gateway or the container tunnel), with `CLAUDE_CONFIG_DIR` set to
+its own profile (`~/.claude-ll`) and `ANTHROPIC_AUTH_TOKEN=claude-ll` — a
+placeholder, never the subscription's. The defect it can cause is a session
+that evicts a model the user still wanted, or a launch that hangs on a question
+nobody can answer — so every env assertion reads what the stub `claude`
+**received** at argv and in its environment, and every question is checked
+with a `yes`/`no`/no-terminal stdin. Mocks : Ollama (native `/api/tags`,
+`/api/ps`, `/api/show`) and a router (`GET /ll/status`, as the second source
+when a model is missing from Ollama). The stub `claude` sits in a `bin/` of
+its own, first on `PATH` : a `claude` shim already on the machine's path must
+not run instead. Profile and config dir live in a tmp dir ; the real
+`~/.claude-ll` is never read or written.
+
+---
+
 ## `ll-router` — Claude and Ollama models behind one base URL {#ll-router}
 
 **99 assertions · container · [`test/ll-router.test.sh`](test/ll-router.test.sh)**
@@ -1394,6 +1415,7 @@ Up to here everything was about the **code**. Here we interrogate the
 | /usr/local/bin/sync-skills baked | The skill installer is shipped. | File present. |
 | /usr/local/bin/install-extensions baked | The extension installer is shipped. | File present. |
 | /usr/local/bin/ll-router baked | The model router post-start.d/87 starts when `LL_ROUTER=1` is shipped. | Executable bit. |
+| /usr/local/bin/claude-ll baked | The local-model launcher is shipped. | Executable bit. |
 | baked shell-init.sh present | **A project has no shell plumbing of its own to provide**: it's all in the image. | File present. |
 | .zshrc falls back to the baked shell-init | And the shell uses it automatically, with no configuration. | `.zshrc` content. |
 | interactive zsh loads OMZ + theme | The terminal is really configured on open. | Interactive shell launched, variables measured. |

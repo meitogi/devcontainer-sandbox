@@ -29,6 +29,7 @@
 - [Capture & replay (mitmproxy debug addon)](#capture--replay-mitmproxy-debug-addon)
 - [Audit & observability — confirm Claude is hitting Ollama, not the cloud](#audit--observability--confirm-claude-is-hitting-ollama-not-the-cloud)
 - [Model router — cloud and local models in one session (opt-in)](#model-router--cloud-and-local-models-in-one-session-opt-in)
+- [claude-ll — one session on a local model, its own profile](#claude-ll--one-session-on-a-local-model-its-own-profile)
 - [Canonical links](#canonical-links)
 
 ---
@@ -1068,6 +1069,41 @@ scheduler — it ignores `OLLAMA_MAX_LOADED_MODELS` and KV-cache growth.
 | `LL_HOST` / `LL_PORT` | `host.docker.internal` / `11435` |
 | `LL_MAX_MEMORY_GB` | `480` |
 | `LL_MODEL_GB` | none |
+
+## claude-ll — one session on a local model, its own profile
+
+`bin/claude-ll` starts a Claude Code session on one Ollama model, from zero,
+with nothing else in the container changed :
+
+```
+claude-ll                      list the installed models, sizes, and which are loaded
+claude-ll --model qwen3:8b     a session on it (claude arguments go after --)
+claude-ll models               the same list, explicitly
+```
+
+It reads Ollama directly at `LL_HOST:LL_PORT` (the gateway or the tunnel,
+port `11435` by default) — not through the router : a local-only session must
+not depend on the router being up. Before launching, it says what loading the
+model would unload (idle models first, soonest expiry first, on the
+`LL_MAX_MEMORY_GB` budget) and asks ; a model larger than the budget is
+announced as not fitting rather than refused. Without a terminal to ask on it
+refuses, unless `--yes` is passed.
+
+The session lives in its own profile, `~/.claude-ll` : a `settings.json`
+written once (base URL, the `claude-ll` placeholder token gateway discovery
+needs, `acceptEdits`, sandboxed) and the model's `num_ctx` from `/api/show` as
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS`. The subscription's token is never involved ;
+your `~/.claude` setup is untouched. `bin/claude-account` still switches the
+cloud subscription as usual.
+
+| variable | default |
+|---|---|
+| `LL_HOST` / `LL_PORT` | `host.docker.internal` / `11435` |
+| `LL_ROUTER_PORT` | `25010` — read only for the "the router lists it" hint |
+| `LL_MAX_MEMORY_GB` / `LL_MODEL_GB` | `480` / none |
+| `CLAUDE_LL_PROFILE` | `~/.claude-ll` |
+| `LL_MODEL` | none — `--model`'s default |
+| `CLAUDE_LL_CLAUDE` | `claude` |
 
 ## Canonical links
 

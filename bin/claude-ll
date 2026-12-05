@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""claude-ll — start Claude Code on a local Ollama model, in its own profile.
+
+The Mac Studio's Ollama (reached at $LL_HOST:$LL_PORT, by the Studio's gateway
+or through the container's tunnel) speaks the Anthropic Messages API. This
+command puts a fresh Claude Code session on one of its models, from zero :
+
+  - it reads Ollama DIRECTLY (GET /api/tags, /api/ps, POST /api/show) — never
+    through the router. Routing is the router's job for cloud sessions ;
+    claude-ll's profile sends local models only, and a down router must never
+    stand between a local-only session and Ollama. When the router is up, its
+    GET /ll/status is the SECOND source : the model is absent from /api/tags
+    yet listed there = the router's Ollama is a different one, and that is
+    said rather than "not installed".
+
+  - before launching, it says what loading the model would unload (the same
+    rule as /ll/status : footprint = disk size, budget = LL_MAX_MEMORY_GB,
+    idle before busy, soonest expiry first) and asks. A non-terminal stdin
+    means NO (exit 1) unless --yes. A model larger than the budget is
+    announced as not fitting (fits false), asked like any unload, and launched
+    if accepted : Ollama keeps part of it on SSD and answers slowly.
+
+  - it launches `claude` with CLAUDE_CONFIG_DIR=$CLAUDE_LL_PROFILE
+    (default ~/.claude-ll), ANTHROPIC_BASE_URL=http://$LL_HOST:$LL_PORT and
+    ANTHROPIC_AUTH_TOKEN=claude-ll — a placeholder : the Studio's gateway
+    reads nothing in open mode and strips the header otherwise ; that
+    placeholder is why gateway discovery works (it needs a token), without
+    ever touching the subscription's.
+
+One file, stdlib only. Tests : test/claude-ll.test.sh.
+
+Usage : claude-ll --model <name> [-- claude args…]
+        claude-ll --model <name> --yes [claude args…]    a "yes" typed on --yes
+        claude-ll models                                 installed models
+        claude-ll --print-env --model <name>             the env, not claude
+
+Env : LL_HOST (host.docker.internal) · LL_PORT (11435) · LL_ROUTER_PORT (25010)
+      LL_MAX_MEMORY_GB (480, GiB) · LL_MODEL_GB ("name=GiB,…", footprint
+      overrides) · CLAUDE_LL_PROFILE (~/.claude-ll) · LL_MODEL (--model's
+      default) · CLAUDE_LL_CLAUDE (claude) · CLAUDE_LL_TIMEOUT (5 s, probes)
+"""
+
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+
+GIB = 1 << 30
+PLACEHOLDER = "claude-ll"
+
+
+def env(key, default):
+    v = os.environ.get(key, "").strip()
+    return v if v else default
+
+
+HOST = env("LL_HOST", "host.docker.internal")
+PORT = env("LL_PORT", "11435")
+ROUTER_PORT = env("LL_ROUTER_PORT", "25010")
+BUDGET = int(float(env("LL_MAX_MEMORY_GB", "480")) * GIB)
+PROFILE = os.path.expanduser(env("CLAUDE_LL_PROFILE", "~/.claude-ll"))
+CLAUDE = env("CLAUDE_LL_CLAUDE", "claude")
+TIMEOUT = float(env("CLAUDE_LL_TIMEOUT", "5"))
+
+
+def say(msg):
+    sys.stderr.write("claude-ll: %s\n" % msg)
+    sys.stderr.flush()
+
+
+def norm(name):
+    """Ollama's canonical name : `qwen3` and `qwen3:latest` are one model."""
+    return name if ":" in name else name + ":latest"
+
+
+def overrides():
+    out = {}
+    for item in env("LL_MODEL_GB", "").split(","):
+        name, _, gib = item.partition("=")
+        try:
+            out[norm(name.strip())] = int(float(gib) * GIB)
+        except ValueError:
+            pass
+    return out
+
+
+OVERRIDES = overrides()
+# The variables the launch sets : --print-env prints exactly these.
+SET_KEYS = ("CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL")
+PROFILE_SETTINGS = {
+    "env": {"ANTHROPIC_BASE_URL": "http://%s:%s" % (HOST, PORT),
+            "ANTHROPIC_AUTH_TOKEN": PLACEHOLDER},
+    "permissions": {"defaultMode": "acceptEdits"},
+    "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True},
+}
+
+
+# ---------------------------------------------------------------- Ollama, direct
+
+def call(port, method, path, body=None):
+    c = http.client.HTTPConnection(HOST, port, timeout=TIMEOUT)
+    try:
+        data = json.dumps(body).encode() if body is not None else None
+        c.request(method, path, body=data, headers={"content-type": "application/json"} if data else {})
+        r = c.getresponse()
+        raw = r.read()
+        if r.status != 200:
+            raise OSError("%s %s → HTTP %d" % (method, path, r.status))
+        return json.loads(raw)
+    finally:
+        c.close()
+
+
+def snapshot():
+    """(tags, ps) from Ollama. Raises OSError / ValueError / HTTPException."""
+    return call(int(PORT), "GET", "/api/tags").get("models") or [], \
+        call(int(PORT), "GET", "/api/ps").get("models") or []
+
+
+def context_of(name):
+    """The model's num_ctx (POST /api/show), else the model_info context length."""
+    try:
+        info = call(int(PORT), "POST", "/api/show", {"model": name})
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    m = re.search(r"^num_ctx\s+(\d+)", info.get("parameters") or "", re.M)
+    if m:
+        return int(m.group(1))
+    mi = info.get("model_info") or {}
+    return next((v for v in mi.values() if v), None)
+
+
+def unload_plan(name, fp, loaded, busy):
+    """What Ollama would evict to load `name`, budgeted on footprints (disk
+    size or override). Same rule as bin/ll-router's unload_plan : idle before
+    busy, soonest expiry first, then name."""
+    if name in loaded:
+        return [], True
+    need = fp.get(name, 0)
+    order = sorted(loaded, key=lambda n: (n in busy, loaded[n].get("expires_at") or "", n))
+    if need > BUDGET:
+        return order, False
+    used = sum(fp.get(n, loaded[n].get("size") or 0) for n in loaded)
+    out = []
+    for n in order:
+        if used + need <= BUDGET:
+            break
+        used -= fp.get(n, loaded[n].get("size") or 0)
+        out.append(n)
+    return out, True
+
+
+# ---------------------------------------------------------------- the router, as a second source
+
+def router_status():
+    """GET /ll/status when the router answers, else None. Never fatal."""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", int(ROUTER_PORT), timeout=2)
+        c.request("GET", "/ll/status")
+        r = c.getresponse()
+        doc = json.loads(r.read()) if r.status == 200 else None
+        c.close()
+        return doc if isinstance(doc, dict) else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def router_hint(doc, name):
+    if not doc:
+        return ""
+    models = doc.get("models") or []
+    ollama = doc.get("ollama") or {}
+    if any(norm(m.get("name", "")) == name for m in models):
+        return " (the router lists it — its Ollama at %s may differ from LL_HOST:LL_PORT)" % ollama.get("url")
+    return " (the router lists %d model(s), none of them — check LL_HOST:LL_PORT)" % len(models)
+
+
+# ---------------------------------------------------------------- helpers
+
+def gib(n):
+    return "%.1f GiB" % (n / GIB) if n is not None else "unknown size"
+
+
+def write_profile():
+    """Write the profile's settings.json once ; merge the pointing if it is
+    missing. Never overwrites a file the user has edited."""
+    path = os.path.join(PROFILE, "settings.json")
+    if not os.path.exists(path):
+        os.makedirs(PROFILE, exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(PROFILE_SETTINGS, f, indent=2)
+            f.write("\n")
+        return
+    try:
+        with open(path) as f:
+            cur = json.load(f)
+    except ValueError:
+        return                      # not ours to repair : the env below still points
+    e = cur.get("env") if isinstance(cur, dict) else None
+    if not isinstance(e, dict) or e.get("ANTHROPIC_BASE_URL") != PROFILE_SETTINGS["env"]["ANTHROPIC_BASE_URL"]:
+        cur.setdefault("env", {}).update(PROFILE_SETTINGS["env"])
+        with open(path, "w") as f:
+            json.dump(cur, f, indent=2)
+            f.write("\n")
+
+
+def confirm(lines, args):
+    for line in lines:
+        say(line)
+    if args.yes:
+        say("yes (--yes)")
+        return True
+    try:
+        devnull = os.fstat(sys.stdin.fileno()).st_rdev == os.stat(os.devnull).st_rdev \
+            and not sys.stdin.isatty()
+    except (OSError, ValueError):
+        devnull = True
+    if devnull:
+        say("no terminal to ask : refusing (--yes to accept)")
+        return False
+    sys.stderr.write("claude-ll: continue? [y/N] ")
+    sys.stderr.flush()
+    answer = sys.stdin.readline().strip().lower()
+    return answer in ("y", "yes", "o", "oui")
+
+
+def launch_env(model, ctx):
+    e = dict(os.environ)
+    e.update({
+        "CLAUDE_CONFIG_DIR": PROFILE,
+        "ANTHROPIC_BASE_URL": "http://%s:%s" % (HOST, PORT),
+        "ANTHROPIC_AUTH_TOKEN": PLACEHOLDER,
+        "ANTHROPIC_MODEL": model,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+        "CLAUDE_CODE_SUBAGENT_MODEL": model,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+    })
+    if ctx:
+        e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(ctx)
+    return e
+
+
+def launch(model, ctx, args):
+    write_profile()
+    e = launch_env(model, ctx)
+    if args.print_env:
+        for k in SET_KEYS:
+            print("%s=%s" % (k, e.get(k, "")))
+        return 0
+    say("starting %s on %s (profile %s)" % (CLAUDE, model, PROFILE))
+    try:
+        return subprocess.call([CLAUDE] + args.passthrough, env=e)
+    except OSError as err:
+        say("cannot start %s: %s" % (CLAUDE, err))
+        return 127
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_models(argv):
+    try:
+        tags, ps = snapshot()
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        say("Ollama at %s:%s does not answer: %s" % (HOST, PORT, e))
+        return 1
+    loaded = {norm(m.get("name", "")) for m in ps}
+    for m in tags:
+        n = m.get("name", "")
+        print("%s\t%s\t%s" % (n, gib(m.get("size")), "loaded" if norm(n) in loaded else ""))
+    return 0
+
+
+def parse(argv):
+    class A:
+        pass
+    a = A()
+    a.model = env("LL_MODEL", "") or None
+    a.yes = False
+    a.print_env = False
+    a.command = None
+    a.passthrough = []
+    i = 0
+    while i < len(argv):
+        x = argv[i]
+        if x == "--":
+            a.passthrough = argv[i + 1:]
+            break
+        if x in ("--model", "-m"):
+            i += 1
+            if i >= len(argv):
+                raise SystemExit("claude-ll: --model needs a name")
+            a.model = argv[i]
+        elif x == "--yes" or x == "-y":
+            a.yes = True
+        elif x == "--print-env":
+            a.print_env = True
+        elif x in ("-h", "--help"):
+            a.command = "help"
+        elif x.startswith("-"):
+            raise SystemExit("claude-ll: unknown option %s (claude args go after --)" % x)
+        elif a.command is None and not a.passthrough:
+            a.command = x
+        else:
+            raise SystemExit("claude-ll: unexpected %s" % x)
+        i += 1
+    return a
+
+
+HELP = __doc__.split("One file, stdlib only.")[0].strip()
+
+
+def main(argv):
+    a = parse(argv)
+    if a.command == "help":
+        print(HELP)
+        return 0
+    if a.command == "models":
+        return cmd_models(argv)
+    if a.command not in (None, "start"):
+        say("unknown command %s (see --help)" % a.command)
+        return 2
+    if not a.model:
+        say("no model : --model <name> (or LL_MODEL), or `claude-ll models`")
+        return 2
+    model = a.model
+    name = norm(model)
+    try:
+        tags, ps = snapshot()
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        say("Ollama at %s:%s does not answer: %s" % (HOST, PORT, e))
+        return 1
+    rdoc = router_status()
+    if not any(norm(m.get("name", "")) == name for m in tags):
+        rdoc = rdoc or router_status()      # a first attempt may land mid-restart : one retry
+        say("model '%s' is not installed on Ollama at %s:%s%s" % (
+            model, HOST, PORT, router_hint(rdoc, name)))
+        say("pick one with `claude-ll models`, then --model <name>")
+        return 1
+    loaded = {norm(m.get("name", "")): m for m in ps}
+    busy = {norm(r.get("model", "")) for r in (rdoc or {}).get("inflight") or []}
+    fp = {norm(m.get("name", "")): OVERRIDES.get(norm(m.get("name", "")), m.get("size") or 0) for m in tags}
+    fp.setdefault(name, 0)
+    for n in loaded:
+        fp.setdefault(n, loaded[n].get("size") or 0)
+    unloads, fits = unload_plan(name, fp, loaded, busy)
+    if unloads or not fits:
+        lines = []
+        if not fits:
+            lines.append("%s (%s) does not fit the %s budget : Ollama will keep part of it on SSD, answering slowly"
+                         % (model, gib(fp.get(name)), gib(BUDGET)))
+        if unloads:
+            lines.append("loading %s unloads %s" % (
+                model, ", ".join("%s (%s)" % (n, gib(fp.get(n))) for n in unloads)))
+        if not confirm(lines, a):
+            say("not launched")
+            return 1
+    return launch(model, context_of(name), a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

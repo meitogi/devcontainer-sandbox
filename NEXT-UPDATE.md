@@ -36,6 +36,12 @@ what that release carried. Since then:
   removed) side by side ; `GET /ll/status` reports installed, loaded and loading
   models and what a load would evict. Off by default : nothing changes without
   the key. Knowledge sheet : `ollama-local.md`, « Model router ».
+- **`claude-ll` (local models, own profile)** — `bin/claude-ll`. Starts a
+  Claude Code session on one Ollama model reached at `LL_HOST:LL_PORT`,
+  reading Ollama directly ; says what loading it would unload and asks first
+  (refuses without a terminal unless `--yes`), and writes its own profile
+  (`~/.claude-ll`) pointing at the tunnel. Knowledge sheet :
+  `ollama-local.md`, `claude-ll`.
 - **`/prepare-plan` local-model profile** — a model that is not a Claude
   model (Ollama through `claude-ll`, local mode or the router) is no longer
   « below the ladder » : the skill applies a local profile instead (no tiers,

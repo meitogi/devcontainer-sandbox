@@ -188,6 +188,12 @@ run "ll-router (routing, token strip, thinking strip, streaming, status, supervi
     "needs GNU coreutils + bash 4 -> run it in the container" \
     bash test/ll-router.test.sh
 
+# claude-ll, the local-model launcher, against a mock Ollama and a mock
+# router, with a stub claude on a tmp PATH. jq and python3 only.
+run "claude-ll (env, profile, unload question, fits false, router second source)" "$HAS_GNU" \
+    "needs GNU coreutils + bash 4 -> run it in the container" \
+    bash test/claude-ll.test.sh
+
 # The agent browser's control channel: the container command, the host and
 # sidecar supervisors against a fake Chromium, then the proxy's node tests.
 run "agent-browser (channel, routing, supervisors, proxy policy)" "$HAS_GNU" \
