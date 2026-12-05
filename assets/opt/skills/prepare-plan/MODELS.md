@@ -1,7 +1,7 @@
 # Model tiers — machine reference
 
 > Consumed by `prepare-plan.skill.md` §Model tiers. Terse on purpose.
-> Snapshot 2026-11-20.
+> Snapshot 2026-11-20 ; local models 2026-12-05.
 
 ## Models
 
@@ -257,6 +257,37 @@ and the Opus 5.x pair off).
 | Final synthesis / decisions | never delegated |
 
 Bash permissions don't propagate — pre-grant in `settings.local.json`.
+
+## Local models
+
+A model the system prompt names without `claude-` and without a Claude
+family name (Fable, Opus, Sonnet, Haiku) is **local** : an Ollama model
+reached through `claude-ll`, the devcontainer's local Ollama mode or the
+model router. It is not ranked and sits in no ladder ; the procedure
+skips every gate and tier and applies this profile. Measured on
+`deepseek-v41-flash` (Ollama, context 131 072, Mac Studio) by the
+mac-studio quality bench, 2026-12-03/04 ; another local model uses the
+same rule until it is measured.
+
+| Rule | Value | Measured |
+|---|---|---|
+| Context per session | **≤ 50k tokens** at its peak | Claude Code compacts at 97k–105k of 131 072 (2 min 20 – 4 min 50, then re-reads what it knew) ; every passing local session peaked at 16k–45k ; the real project cases ran past compaction and none finished |
+| Time per session | **~15 min alone** | passing sessions 1–11 min, 16–57 turns ; real cases cut at 63–76 min with nothing written ; ×1.5 at 2 sessions sharing the machine, ×2.5 at 4, ×2.8 at 6 |
+| Files to read | **named in the prompt** (`Files to read :`) | the real cases re-explored the codebase after each compaction, 20–30 min each time |
+| Check | a test command in the DoD | — |
+| Near ~80k tokens | commit what passes, write the state to LOG.md, stop | — |
+| Reasoning | execution sessions may run with `LL_THINKING=off` ; a `/prepare-plan` session keeps it | thinking off : 9/9 execution tasks in about half the time, but 0/3 scaffolds ; effort low : 8/9, 2/3 scaffolds (3 runs per task) |
+| Sub-agents | **none** | every sub-agent is the same local model on the same slots (`CLAUDE_CODE_SUBAGENT_MODEL` under `claude-ll`) ; none of the measured local sessions called one |
+
+Why this profile and no ladder : on the version before it, the local
+model argued with the « below ladder » gate dozens of times per
+`/prepare-plan` run and classified itself three different ways in three
+runs ; the scaffold took 19–29 min and peaked at 69k–93k tokens, at the
+edge of compaction. For work that fits one local session, routing
+through `/prepare-plan` measured no gain over a plain prompt.
+
+Behind the model router, a local main session could still reach Claude
+sub-agents ; this profile does not use that yet.
 
 ## Edge cases
 

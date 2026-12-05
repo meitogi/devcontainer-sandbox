@@ -1,4 +1,4 @@
-# Model rendering — `{{model_line}}`, `{{model_line_short}}`, `{{tier_legend}}`, `{{subagents_block}}`
+# Model rendering — `{{model_line}}`, `{{model_line_short}}`, `{{tier_legend}}`, `{{subagents_block}}` — and the local profile
 
 > Part of `/prepare-plan` — read on demand by the branch that renders this
 > file. Substitute every `{{placeholder}}` before writing ; the skill's
@@ -90,3 +90,50 @@ Sub-agents :
 - Note : Bash permissions do not propagate to sub-agents — pre-grant in
   `settings.local.json` if the fan-out needs Bash.
 ```
+
+## Local profile — the scaffolding session runs on a local model
+
+When the model running `/prepare-plan` is **local** (not a Claude model —
+[MODELS.md § Local models](../MODELS.md#local-models)), every prompt it
+writes uses the renderings below **instead of** the three parts, the short
+line, the legend line and the sub-agents block above. `<id>` is the model
+id named in the system prompt, written as is. No tier, no ladder, no
+degraded-mode sentence.
+
+1. `{{model_line}}` — the Model line, then the self-check block :
+
+   ```
+   > **Model : local — <id>** (sized for a local model : ≤ 50k tokens of context, ~15 min alone — prepare-plan MODELS.md § Local models). Start it with `LL_MODEL=<id> claude-ll`, or `/model <id>` behind the model router ; an execution session may add `LL_THINKING=off`, a `/prepare-plan` session keeps thinking on.
+
+   **Model self-check (first action)** : this prompt is sized for the
+   local model `<id>` — there is no ladder and nothing to ask. Any model
+   may run it : proceed. On a model other than `<id>`, name it in this
+   session's LOG entry. Local-profile directives :
+   - Read the files listed under « Files to read » ; go beyond them only
+     when one of them points there.
+   - Work in small steps, each checked by the DoD's test command before
+     the next.
+   - When the conversation nears ~80k tokens (compaction at ~100k makes
+     you re-read what you knew) : commit what passes, write the state to
+     LOG.md (done, next step, files involved) and stop.
+   ```
+
+2. `{{model_line_short}}` : `local — <id>` ; the STATUS Model cell
+   (`{{model_tier_cell}}`) : `local (<id>)`.
+
+3. `{{tier_legend}}` — one line, alone :
+
+   ```
+   Model used here :
+   - **local** = <id> (sessions sized per prepare-plan MODELS.md § Local models)
+   ```
+
+4. `{{subagents_block}}` :
+
+   ```
+   Sub-agents : none. Every sub-agent runs on this same local model and
+   shares its slots — a fan-out slows the session instead of offloading it.
+   - Exploration : read the files listed under « Files to read » yourself.
+   - Verification : the DoD's test command, run in this session.
+   - Next-session prompt : written by this session from `session.md`.
+   ```

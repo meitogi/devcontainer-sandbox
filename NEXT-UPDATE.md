@@ -36,6 +36,14 @@ what that release carried. Since then:
   removed) side by side ; `GET /ll/status` reports installed, loaded and loading
   models and what a load would evict. Off by default : nothing changes without
   the key. Knowledge sheet : `ollama-local.md`, « Model router ».
+- **`/prepare-plan` local-model profile** — a model that is not a Claude
+  model (Ollama through `claude-ll`, local mode or the router) is no longer
+  « below the ladder » : the skill applies a local profile instead (no tiers,
+  sessions ≤ 50k tokens and ~15 min with the files to read named, no
+  sub-agents, `LL_THINKING=off` hint for execution sessions), measured on
+  `deepseek-v41-flash`. `MODELS.md` § Local models, `model-rendering.md`
+  § Local profile ; `session.md` DoD item 4 names the next-prompt author
+  from the sub-agents block.
 
 ## Known defects a release should carry, not yet committed
 

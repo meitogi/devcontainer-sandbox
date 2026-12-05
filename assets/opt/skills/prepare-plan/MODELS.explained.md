@@ -215,6 +215,25 @@ Haiku for grep/inventory fan-outs, Sonnet for independent verification
 or parallel attempts. Final decisions never delegated. Bash permissions
 don't propagate to sub-agents — pre-grant in `settings.local.json`.
 
+## Local models — a profile, not a rung
+
+A model served by Ollama (through `claude-ll`, the devcontainer's local
+mode or the model router) is not a worse Claude : it has no rank, so a
+ladder can only call it « below » and stop. The profile in
+[MODELS.md § Local models](MODELS.md#local-models) replaces the ladder
+with what was measured on one such model :
+
+- **It understands fast and stalls over time.** Short, well-bounded
+  sessions pass ; long ones reason for most of their time, hit Claude
+  Code's compaction around 100k tokens, re-read what they knew and do
+  not finish. So the lever is session size : about 50k tokens and a
+  quarter of an hour each, with the files to read named.
+- **Sub-agents do not offload anything** : each one is the same model on
+  the same machine, so a fan-out slows the session down.
+- **Reasoning can be switched off for execution**, not for planning :
+  without it the measured execution tasks passed in about half the time,
+  the `/prepare-plan` scaffold did not.
+
 ## Automation status
 
 1. **/prepare-plan extension** — ✅ done — per-session tier + classifier

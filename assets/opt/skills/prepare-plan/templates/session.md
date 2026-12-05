@@ -14,7 +14,7 @@ successor a session scaffolds at its DoD.
 | `{{session_id}}` | `1`, `4`, `3.1` … |
 | `{{session_slug}}` | kebab slug of this session |
 | `{{prev_session}}` | `<id> (<slug>)` of the row just above in STATUS, or `none — first session` |
-| `{{session_goal}}` | this session's concrete deliverable and its explicit non-goals — not the rollout goal, ROLLOUT.md holds that |
+| `{{session_goal}}` | this session's concrete deliverable and its explicit non-goals — not the rollout goal, ROLLOUT.md holds that. Under the local profile ([model-rendering.md § Local profile](model-rendering.md#local-profile--the-scaffolding-session-runs-on-a-local-model)) it ends with a `Files to read :` list naming the files the session needs |
 
 **Do not restate ROLLOUT.md.** The rollout goal, the navigation and the
 Decisions live there and the prompt points at them ; a copy here goes
@@ -63,8 +63,8 @@ DoD at the end of this session :
    lines max.
 4. If a next session is planned and has no prompt yet : scaffold it from
    `/opt/devcontainer/base/skills/prepare-plan/templates/session.md` and
-   link it from its STATUS row. Per the sub-agents rule above, the draft
-   is written by an **Opus** agent whatever this session's tier — review
+   link it from its STATUS row. Per the sub-agents block above, the draft
+   is written by the author it names for the next-session prompt — review
    it against the filesystem before linking, since a scaffolded prompt's
    claims read as authoritative to the session that runs it.
 5. If any part of this session's verification is deferred to the host

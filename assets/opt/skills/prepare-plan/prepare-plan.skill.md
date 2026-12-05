@@ -64,10 +64,11 @@ never zero, never two.
 **Current-model gate** — before recommending, derive the work's tier
 (§Model tiers ; tier of session 1, or of the whole work if
 single-session) and compare it to the model this session runs on (named
-in your system prompt). Three states :
+in your system prompt). Four states — the fourth first :
 
 | State | Definition | Effect on the recommendation |
 |---|---|---|
+| **local** | the current model is not a Claude model (§Model tiers › Local model) — checked **before** any ladder, which it is not part of | No tier, no ladder, no gate to argue : the local profile applies. #1 when the work fits one local session (MODELS.md § Local models, sizing) ; otherwise #4, its sessions sized by that rule. |
 | **match / overkill** | current model ≥ tier primary, by **rank** (`opus-5.5` / `opus-5` / `opus-4.8` tie, so do `fable-5.2` / `fable-5.1` / `fable-5`) — but on a `*` tier, `fable` and the Opus 5.x pair never match, the gate excludes them by behaviour, not by rank | #1 « This session » stays recommendable (default). If overkill by ≥2 ranks (e.g. fable for tier C/D), note the wasted cost — still allowed. |
 | **in-ladder** | current model in the tier's fallback ladder, not primary | #1 allowed **with** degraded-mode directives applied to the current session. Say so in the context message. |
 | **below-ladder** | current model below the whole ladder (e.g. haiku for tier B) | #1 MUST NOT be recommended — recommend #2 or #3 (the generated prompt carries the Model line). #1 stays listed, its description names the mismatch. |
@@ -91,10 +92,12 @@ code fence, ~20-40 lines), with these 5 blocks in order :
    - session 1 (<kebab-slug>) — <one-liner of the concrete deliverable> — tier <A|B|C|D> (<primary model>)
    - session 2 (<kebab-slug>) — <one-liner> — tier <A|B|C|D> (<primary model>)  (if >1 session)
    ```
+   Under the local profile, each line ends `— local (<id>)` instead of a
+   tier.
    If it's a single session, still list `session 1` explicitly.
 3. **Current model** — one line, from the current-model gate above :
    ```
-   Current model : <model> — <match | overkill (tier <X> suffices) | in-ladder fallback (degraded directives apply) | below tier <X> → fresh chat required>
+   Current model : <model> — <match | overkill (tier <X> suffices) | in-ladder fallback (degraded directives apply) | below tier <X> → fresh chat required | local (local profile)>
    ```
 4. **Why the recommended choice** — one paragraph linking complexity to
    the recommendation. If escalated from #1, name the signal. If the
@@ -243,9 +246,9 @@ then write each file substituting every `{{placeholder}}` from
 | `{{existing_body}}` | exploration findings as a `path — role` map (one line each, no code excerpts, ~60 lines max), or the fill-me stub |
 | `{{session_id}}` / `{{session_slug}}` | `1` / `{{first_session_slug}}` |
 | `{{prev_session}}` | `none — first session` |
-| `{{session_goal}}` | session 1's concrete deliverable — not the rollout goal, ROLLOUT.md holds that |
+| `{{session_goal}}` | session 1's concrete deliverable — not the rollout goal, ROLLOUT.md holds that ; under the local profile, ends with a `Files to read :` list |
 | `{{model_line}}` | session-1 tier block, rendered per §Model tiers |
-| `{{model_tier_cell}}` | STATUS Model cell, e.g. `B (opus-5.5)` |
+| `{{model_tier_cell}}` | STATUS Model cell, e.g. `B (opus-5.5)`, or `local (<id>)` under the local profile |
 | `{{tier_legend}}` | legend lines for the tiers used, per §Model tiers |
 | `{{subagents_block}}` | shared sub-agents block, per §Model tiers |
 
@@ -399,6 +402,28 @@ Sonnet slot goes to `sonnet-5`, so tiers C and D keep a classifier-free
 Sonnet. Wherever this skill says "a Sonnet agent", it means `sonnet-5.5`
 (resolved by the same gate).
 
+### Local model (not a Claude model)
+
+The model named in your system prompt is **local** when it is not a
+Claude model : no `claude-` prefix and no Fable / Opus / Sonnet / Haiku
+name (e.g. `deepseek-v41-flash`, served by Ollama through `claude-ll`,
+the devcontainer's local Ollama mode or the model router). A local model
+is not a rung of any ladder — it is a profile of its own, measured, not
+guessed : [MODELS.md § Local models](MODELS.md#local-models).
+
+Under the local profile the procedure is lighter :
+
+- Skip the availability gate, the classifier gate, the tiers and the
+  ladders ; read **only** MODELS.md § Local models and
+  `$T/model-rendering.md` § Local profile.
+- Size every session by the local rule (context, minutes, a test
+  command, the files to read) — the session count follows from it.
+- Every prompt written carries the local Model line, the local
+  self-check and the local sub-agents block, never a Claude ladder.
+
+The profile follows the model **running** `/prepare-plan` : a Claude
+model scaffolding work for a local one still writes Claude ladders.
+
 ### Base tier by session type (compact — exhaustive table in MODELS.md)
 
 - **A** : architecture / approach decision · ambiguous exploration
@@ -461,6 +486,7 @@ detected — classifier-free ladder locked" in the pre-question context.
 ### Decision procedure (per session)
 
 ```
+L. Local model running ?     → local profile (§Local model), skip 0-5
 0. Availability gate         → drop absent models from every ladder
 1. Session type              → base tier
 2. Modifiers ±1              → final tier (clamped A..D)
@@ -510,6 +536,7 @@ Only invariants that don't already appear inline in §0-§6 :
   edits by Claude. All writes deferred to post-`ExitPlanMode`.
 - Every generated prompt (modes 2/3/4 and §7) carries a Model line : tier + full
   fallback ladder, never a bare model ID. Tiers derived per §Model tiers.
+  Under the local profile : the local Model line (`local — <id>`) instead.
   Both STATUS variants name the model (column / dedicated line) and list
   the used tiers in their legend.
 
@@ -528,3 +555,5 @@ Only invariants that don't already appear inline in §0-§6 :
 | Recommendation feels wrong | Judgment off | Non-binding — user picks another option. |
 | Recommended model unavailable | Availability varies | The fallback ladder is already printed in the prompt. For tier A/B on a fallback model, the degraded-mode sentence applies (tighter spec + Sonnet verification sub-agent). |
 | Session pasted on a below-ladder model | User skipped /model | The prompt's self-check gate fires : blocking AskUserQuestion before any work, re-checked on the next turn after /model. |
+| `/prepare-plan` runs on a local model | Ollama behind `claude-ll`, local mode or the router | Current-model state **local** (§0) : local profile, no ladder, no question about the model. |
+| A local-profile prompt runs on another model | Claude or another local model picked | Its self-check proceeds and names the model in the LOG entry — the sizing only errs on the small side for a Claude model. |
