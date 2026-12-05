@@ -376,7 +376,7 @@ directory, travels with the skill.
 | Tier | Role | Ladder (normal) | Ladder (`*`, classifier gate) |
 |---|---|---|---|
 | **A** | Max reasoning | `fable` → `opus-5.5` → `opus-5` → `opus-4.8` → `opus-4.7` | `opus-4.8` → `opus-4.7` → `sonnet-5` |
-| **B** | Default | `opus-5.5` → `opus-5` → `opus-4.7` → `opus-4.7` → `sonnet-5.5` → `sonnet-5` | `opus-4.7` → `opus-4.7` → `sonnet-5` |
+| **B** | Default | `opus-5.5` → `opus-5` → `opus-4.8` → `opus-4.7` → `sonnet-5.5` → `sonnet-5` | `opus-4.8` → `opus-4.7` → `sonnet-5` |
 | **C** | Specified execution | `sonnet-5.5` → `sonnet-5` → `opus-4.7` | `sonnet-5` → `opus-4.7` |
 | **D** | Mechanical / sub-agents | `haiku-4.5` → `sonnet-5.5` → `sonnet-5` | `haiku-4.5` → `sonnet-5` |
 

@@ -44,6 +44,9 @@ what that release carried. Since then:
   `deepseek-v41-flash`. `MODELS.md` § Local models, `model-rendering.md`
   § Local profile ; `session.md` DoD item 4 names the next-prompt author
   from the sub-agents block.
+- **`/prepare-plan` tier B ladder fixed** — since the Sonnet 5.5 change the
+  skill's table read `opus-5 → opus-4.7 → opus-4.7` (and `opus-4.7 →
+  opus-4.7` under `*`), dropping `opus-4.8` ; it matches `MODELS.md` again.
 
 ## Known defects a release should carry, not yet committed
 
