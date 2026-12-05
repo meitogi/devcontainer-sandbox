@@ -220,6 +220,7 @@ Rules :
 ## Decision procedure (per session)
 
 ```
+L. Local model running ?     → § Local models, skip 0-5
 0. Availability gate         → drop absent models from every ladder
 1. Session type              → base tier
 2. Modifiers ±1              → final tier (clamped A..D)
@@ -271,8 +272,8 @@ same rule until it is measured.
 
 | Rule | Value | Measured |
 |---|---|---|
-| Context per session | **≤ 50k tokens** at its peak | Claude Code compacts at 97k–105k of 131 072 (2 min 20 – 4 min 50, then re-reads what it knew) ; every passing local session peaked at 16k–45k ; the real project cases ran past compaction and none finished |
-| Time per session | **~15 min alone** | passing sessions 1–11 min, 16–57 turns ; real cases cut at 63–76 min with nothing written ; ×1.5 at 2 sessions sharing the machine, ×2.5 at 4, ×2.8 at 6 |
+| Context per session | **≤ 50k tokens** at its peak | Claude Code compacts at 97k–105k of 131 072 (2 min 20 – 4 min 50, once 17 min, then re-reads what it knew) ; every passing local session peaked at 16k–45k ; the real project cases ran past compaction and none finished |
+| Time per session | **~15 min alone** | passing execution sessions 1–11 min, 8–55 turns ; real cases cut at 63–76 min with nothing written ; ×1.5 at 2 sessions sharing the machine, ×2.5 at 4, ×2.8 at 6 |
 | Files to read | **named in the prompt** (`Files to read :`) | the real cases re-explored the codebase after each compaction, 20–30 min each time |
 | Check | a test command in the DoD | — |
 | Near ~80k tokens | commit what passes, write the state to LOG.md, stop | — |

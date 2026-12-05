@@ -320,6 +320,9 @@ equivalent (« ajoute une session intermédiaire entre la 2 et la 3 » =
    (Recommended) » / « Append at the end instead (<N+1>) » / « Cancel ».
    The 4-option routing question of §0 is NOT asked — routing is settled,
    the plan exists.
+   Under the local profile (§Model tiers › Local model) the session
+   line ends `— local (<id>)`, the STATUS cell is `local (<id>)` and no
+   legend line is added.
 5. **Write** (Plan mode : spec only, see §Plan mode integration). Read
    `$T/session.md` and `$T/model-rendering.md` first.
    - `STATUS.md` : insert the row right after the last row whose id sorts
@@ -437,7 +440,7 @@ model scaffolding work for a local one still writes Claude ladders.
 
 Unlisted → nearest case + modifiers ; nothing fits → B.
 
-### Availability gate (before anything else)
+### Availability gate (before anything else — Claude models only)
 
 The `/model` picker is baked into the Claude Code build ; a model the
 build cannot select must never appear in the output. Rule and per-model
@@ -454,7 +457,7 @@ minimum : [MODELS.md § *Availability gate*](MODELS.md#availability-gate--by-cla
   the ladders moves. Four models carry a minimum today : Fable 5.2 (2.1.322),
   Fable 5.1 (2.1.258), Opus 5.5 (2.1.280) and Sonnet 5.5 (2.1.284) — see the table above, which is the source of truth.
 
-### Classifier gate (adds `*` to tier)
+### Classifier gate (adds `*` to tier — Claude models only)
 
 The gate fires on **offensive framing** in the session description, not
 on the topic. Full signal-word list :
@@ -556,4 +559,5 @@ Only invariants that don't already appear inline in §0-§6 :
 | Recommended model unavailable | Availability varies | The fallback ladder is already printed in the prompt. For tier A/B on a fallback model, the degraded-mode sentence applies (tighter spec + Sonnet verification sub-agent). |
 | Session pasted on a below-ladder model | User skipped /model | The prompt's self-check gate fires : blocking AskUserQuestion before any work, re-checked on the next turn after /model. |
 | `/prepare-plan` runs on a local model | Ollama behind `claude-ll`, local mode or the router | Current-model state **local** (§0) : local profile, no ladder, no question about the model. |
+| A Claude-rendered prompt runs on a local model | Written by a Claude session, or before the local profile | Its self-check meets an id in no ladder and asks : answer « continue », or re-scaffold the session from a local session to get the local profile. |
 | A local-profile prompt runs on another model | Claude or another local model picked | Its self-check proceeds and names the model in the LOG entry — the sizing only errs on the small side for a Claude model. |

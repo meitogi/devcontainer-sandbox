@@ -4,6 +4,22 @@
 > file. Substitute every `{{placeholder}}` before writing ; the skill's
 > placeholder check enforces zero leftovers.
 
+**Local profile** ([model-rendering.md § Local profile](model-rendering.md#local-profile--the-scaffolding-session-runs-on-a-local-model)) :
+write the `## Model tiers` section as the block below instead — no tiers,
+no ladder — and in « How to use » step 1 write « check its **Model**
+column and start that model as the session's Model line says » instead
+of « run `/model` accordingly ».
+
+```markdown
+## Model
+
+Every session is sized for the local model named in [STATUS.md](STATUS.md)'s
+Model column — no tiers, no ladder. To add a session (at the end, or between
+two existing ones), run `/prepare-plan add {{feature_name}} [after <id>] <description>` :
+it sizes the new session by the same rule. Rule and measurements :
+`/opt/devcontainer/base/skills/prepare-plan/MODELS.md` § Local models.
+```
+
 ````markdown
 # Rollout — {{feature_title}}
 
