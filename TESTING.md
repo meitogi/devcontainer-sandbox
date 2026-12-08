@@ -64,7 +64,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`ll-router`](#ll-router) | container | 99 | can one session use Claude and Ollama models without the subscription token ever reaching Ollama, and does a dead router never silently strand cloud sessions? |
 | [`worktree-guard`](#worktree-guard) | container | 5 | does every `git worktree add` land under `.claude/worktrees/`? |
 | [`notify-cli`](#notify-cli) | container | 19 | does `notify send` append exactly the contract's `send` line, and refuse everything else? |
-| [`agent-browser`](#agent-browser) | container | 122 | can the agent get a browser of its own — or two at once — reach only what the project allows, look the same headless, and hand it to the user? |
+| [`agent-browser`](#agent-browser) | container | 125 | can the agent get a browser of its own — or two at once — reach only what the project allows, look the same headless, and hand it to the user? |
 | [`host-agent-windows`](#host-agent-windows) | Windows (pure part: any pwsh) | 26 | does the Windows host agent install, stop and clean up after itself the way the Mac's does? |
 | [`agent-browser-live`](#agent-browser-live) | host | 9 | …and does the proxy hold in front of a real Chromium, with visual-loop's own client — and can that client play a game through it, and draw the menu-bar icon? |
 | [`overlay`](#overlay) | container | 110 | who wins when two layers give the same file? |
@@ -896,7 +896,7 @@ never the live one.
 
 ## `agent-browser` — a browser of the agent's own {#agent-browser}
 
-**122 assertions · container · [`test/agent-browser.test.sh`](test/agent-browser.test.sh)**
+**125 assertions · container · [`test/agent-browser.test.sh`](test/agent-browser.test.sh)**
 
 `bin/agent-browser` talks to a browser supervisor through files on the bind
 mount — the host's (a Chromium on the real GPU behind an origin-filtering
@@ -946,6 +946,7 @@ counted here.
 | the supervisor announces its proxy port in the channel | `host-agent.sh install --port` moves an instance off the `.env`'s port ; the container learns where to connect from the channel, not from a second configuration. | `put('port')` at start. |
 | route : side, state, endpoint on one line | visual-loop's scripts need the endpoint AND whether the browser runs (to `up` it first) in one machine-readable call ; `env` stays a pure `export` line. | `route` verb : `<side> <state> <host> <port>`. |
 | env routes to the host through the proxy | The scripts must be pointed at the proxy, never at Chromium's own port. | `export CDP_HOST=host.docker.internal CDP_PORT=<proxy>`. |
+| a heartbeat missing for two reads (its rename, seen across the bind mount) is read again : route host, not exit 3 | The supervisor replaces the heartbeat every second by tmp + rename ; across the Docker Desktop bind mount the name is missing for 10-20 ms each time, so 1.3 % of `route` calls found no file and answered exit 3 with the browser up (seen live, 2026-12-08 : a 274-command sequence stopped five times). | `beat_age` reads again for half a second before « none » ; a `head` that fails twice on `heartbeat`, three reads counted. |
 | up → running, URL echoed, endpoint printed | The command waits for the state carrying ITS nonce, so a stale state from a previous run cannot pass for an answer. | `send` matches `${line%% *}` against the nonce. |
 | Chromium got the URL after --, headless, muted, on its DevTools port | The URL after `--` can never be read as a switch ; the defaults are headless and silent. | Fake Chromium records `$@` ; exact-line greps. |
 | no Metal flag on a Linux host | A Mac-only ANGLE backend on Linux is a browser that does not start. | `--use-angle=metal` only when `process.platform` is `darwin`. |
@@ -986,6 +987,8 @@ counted here.
 | --force : restart through another session's lock, said on stderr, Chromium restarted | The user keeps the last word : a stuck or forgotten script never locks them out of their browser. | `FORCE` skips `lock_guard`'s refusal, a `! --force : forced past …` line on stderr. |
 | a script holds the browser : up, restart and down from another session exit 10, Chromium untouched ; the holder's children pass | The visual-loop lock is advisory and `up` took none : another session's `up` on its own page restarted Chromium under a running bridge sequence (seen live, 2026-11-05). The holder itself may still bring its browser up. | `lock_guard` reads the endpoint's lock file (unexpired), passes when its pid is an ancestor on the same host ; `stats` unguarded. |
 | handoff refuses a URL outside the origins before anything | The same origin rule as `up`. | `origins_check`. |
+| up answers running once DevTools does (3 s after the start) : the next call through the proxy gets 200, not 502 | The supervisor answers `running` at the spawn and Chromium opens DevTools later : the first CDP call after `up` got `502 upstream: fetch failed` from the proxy (seen live, 2026-12-08). | `send` passes `running` on once `/json/version` answers (`ready`, `AGENT_BROWSER_READY_S`) ; the fake's `slow` switch. |
+| DevTools never answers : exit 5 naming the endpoint, running not passed on | A Chromium that starts and never listens must not read as ready, nor hang the caller. | `ready` gives up after `AGENT_BROWSER_READY_S`, exit 5. |
 | handoff on the sidecar : refused, no window there | The sidecar is headless Mesa in a container : no window to hand over. | route check, exit 2. |
 | an instance is one letter : -i 1 exits 2 | The instance names the channel directory and the port offset : anything but `a`–`z` is refused before a path or a port is built from it. | `case [a-z]`, exit 2. |
 | instance b with nothing answering exits 3, naming b | The human's message says which browser is missing. | `none_hint` with `$INSTANCE`. |

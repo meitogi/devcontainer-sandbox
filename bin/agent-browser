@@ -76,18 +76,24 @@ CDP_PORT=$((${AGENT_BROWSER_CDP_PORT:-9323} + N))
 HOST_NAME=${AGENT_BROWSER_HOST:-host.docker.internal}
 BEAT_MAX=5
 WAIT_S=${AGENT_BROWSER_WAIT_S:-20}
+READY_S=${AGENT_BROWSER_READY_S:-20}
 PORTS_BAKED=${AGENT_BROWSER_PORTS_BAKED:-/etc/devcontainer-firewall/ports.txt}
 PORTS_SOURCE=${AGENT_BROWSER_PORTS_SOURCE:-/workspace/.devcontainer/firewall/ports.txt}
 
 die() { echo "✗ $1" >&2; exit "${2:-2}"; }
 FORCE=   # --force on up / down / restart
 
+# The supervisor replaces the file every second (tmp + rename), and across the
+# bind mount the name is missing for 10-20 ms each time : a read that finds no
+# epoch is made again, for half a second, before it counts as no heartbeat.
 beat_age() {   # beat_age <dir> → seconds since that side's heartbeat, 99999 when none
-	local f=$1/heartbeat b
-	[ -f "$f" ] && [ ! -L "$f" ] || { echo 99999; return; }
-	b=$(head -c 12 "$f" 2>/dev/null)
-	case $b in '' | *[!0-9]*) echo 99999; return ;; esac
-	echo $(($(date +%s) - b))
+	local f=$1/heartbeat b i
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		[ -L "$f" ] && break
+		b=$(head -c 12 "$f" 2>/dev/null)
+		case $b in '' | *[!0-9]*) sleep 0.05 ;; *) echo $(($(date +%s) - b)); return ;; esac
+	done
+	echo 99999
 }
 
 # Which side answers : prints host | sidecar | none.
@@ -147,8 +153,24 @@ put() {   # put <dir> <name> <content>
 
 activity() { mkdir -p "$CTL" 2>/dev/null; [ -L "$CTL/activity" ] || touch "$CTL/activity" 2>/dev/null || true; }
 
+# The supervisor answers `running` when it has started Chromium, and DevTools
+# opens seconds later — until then the host's proxy answers 502. `running` is
+# passed on once /json/version answers, so the caller's first CDP call lands.
+ready() {   # ready <side> → 0 when its DevTools answers within READY_S
+	local i
+	[ "$READY_S" -gt 0 ] || return 0
+	set -- "$1" $(endpoint "$1")
+	for i in $(seq 1 $((READY_S * 4))); do
+		[ "$(curl -s -o /dev/null -m 2 --noproxy '*' -w '%{http_code}' "http://$2:$3/json/version")" = 200 ] && return 0
+		sleep 0.25
+	done
+	echo "✗ $1 started Chromium, but its DevTools did not answer on $2:$3 within ${READY_S}s — agent-browser${INSTANCE:+ -i $INSTANCE} status, then its log" >&2
+	return 1
+}
+
 # send <side> <verb> [url] → writes cmd, waits for the matching state, prints it.
-# Exit 1 when the supervisor answered `stopped` to an `up`, 5 when it did not answer.
+# Exit 1 when the supervisor answered `stopped` to an `up`, 5 when it did not answer
+# or its Chromium's DevTools did not.
 send() {
 	local side=$1 verb=$2 url=${3:-} dir nonce i line
 	dir=$(side_dir "$side")
@@ -158,6 +180,7 @@ send() {
 	for i in $(seq 1 $((WAIT_S * 2))); do
 		line=$(cat "$dir/state" 2>/dev/null || true)
 		if [ "${line%% *}" = "$nonce" ]; then
+			case "$verb $line" in stats\ *) ;; *" running "*) ready "$side" || return 5 ;; esac
 			echo "$side: ${line#* }"
 			case "$verb $line" in "up "*" stopped "*) return 1 ;; esac
 			return 0

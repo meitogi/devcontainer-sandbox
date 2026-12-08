@@ -124,7 +124,8 @@ leave unresolved — two tabs, or two instances, pair directly.
 
 Exit codes of `agent-browser` : 0 ok · 1 the supervisor refused (URL outside
 the origins, Chromium missing — `logs`) · 2 usage / configuration · **3 no
-browser answers** · 5 no answer within 20 s · 10 (`handoff`) another session
+browser answers** · 5 no answer within 20 s (the supervisor's, or DevTools
+after it answered `running` : `up` returns once `/json/version` answers) · 10 (`handoff`) another session
 holds the browser ; (`up` / `restart` / `down`) the user has it through a
 handoff, or another session's script holds its visual-loop lock — wait and
 re-run, or propose a temporary instance (« Which instance » above) ; never

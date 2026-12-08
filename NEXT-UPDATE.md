@@ -49,6 +49,16 @@ what that release carried. Since then:
   skill's table read `opus-5 → opus-4.7 → opus-4.7` (and `opus-4.7 →
   opus-4.7` under `*`), dropping `opus-4.8` ; it matches `MODELS.md` again.
 
+- **agent-browser : false exit 3, and `up` ahead of DevTools** —
+  `bin/agent-browser`. The host supervisor replaces `heartbeat` every second
+  (tmp + rename) and across the Docker Desktop bind mount the name is missing
+  for 10-20 ms each time : 1.3 % of `route` calls read no heartbeat and
+  answered exit 3 « no agent browser answers » with the browser up (a
+  274-command sequence stopped five times). A read that finds no epoch is now
+  made again for half a second. And `running` is passed on once
+  `/json/version` answers (20 s, `AGENT_BROWSER_READY_S`, else exit 5) : the
+  first CDP call after `up` no longer gets the proxy's 502.
+
 ## Known defects a release should carry, not yet committed
 
 Listed here so a release does not go out without them being a deliberate
