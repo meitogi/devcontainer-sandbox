@@ -9,6 +9,7 @@
 //   url         the page is on that URL now (the agent, or the user, navigated)
 //   tab2        a second page on that URL (the user, or a sign-in, opened a tab)
 //   dialog      the page opens a « leave this page ? » dialog, on every session that enabled Page — once
+//   slow        DevTools opens that many ms after the start (a Chromium still starting) — read at the start
 // `--version` prints a version, like the real one.
 import fs from 'node:fs';
 import http from 'node:http';
@@ -116,5 +117,5 @@ setInterval(() => {
 	fs.rmSync(ctl('click-done'));
 	for (const [say, sessionId, name] of bound) say({ method: 'Runtime.bindingCalled', params: { name, payload: 'done', executionContextId: 1 }, sessionId });
 }, 200);
-server.listen(port, '127.0.0.1');
+setTimeout(() => server.listen(port, '127.0.0.1'), fs.existsSync(ctl('slow')) ? Number(fs.readFileSync(ctl('slow'), 'utf8')) : 0);
 process.on('SIGTERM', () => process.exit(0));

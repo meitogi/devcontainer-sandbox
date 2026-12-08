@@ -49,6 +49,8 @@ trap cleanup EXIT
 export AGENT_BROWSER_CTL="$CTL" DEVC_AGENT_BROWSER_KIT="$SKILL"
 export AGENT_BROWSER_ORIGINS="http://localhost:5173 https://*.game.localhost:8443"
 export AGENT_BROWSER_PROXY_PORT=19223 AGENT_BROWSER_CDP_PORT=19323 AGENT_BROWSER_WAIT_S=8
+# The sh fakes never open DevTools : `running` is not waited on, except where a check sets it.
+export AGENT_BROWSER_READY_S=0
 export AGENT_BROWSER_PORTS_BAKED="$TMP/ports-baked.txt" AGENT_BROWSER_PORTS_SOURCE="$TMP/ports-source.txt"
 AB="$REPO/bin/agent-browser"
 # The fakes write their arguments a moment after the start (tmp + mv) : a check
@@ -92,6 +94,21 @@ check "heartbeat appears, state idle" "wait_for 4 test -f '$CTL/host/heartbeat' 
 check "the supervisor announces its proxy port in the channel" "[ \"\$(cat '$CTL/host/port')\" = 19223 ]"
 check "route : side, state, endpoint on one line" "[ \"\$('$AB' route)\" = 'host idle host.docker.internal 19223' ]"
 check "env routes to the host through the proxy" "[ \"\$('$AB' env)\" = 'export CDP_HOST=host.docker.internal CDP_PORT=19223' ]"
+# The heartbeat as the bind mount shows it while the supervisor renames it : missing, for two reads.
+mkdir -p "$TMP/flaky"
+cat >"$TMP/flaky/head" <<EOS
+#!/bin/sh
+for a; do f=\$a; done
+case \$f in
+	*/heartbeat)
+		n=\$(cat "$TMP/flaky/n" 2>/dev/null || echo 0); echo \$((n + 1)) >"$TMP/flaky/n"
+		[ \$n -ge 2 ] || { echo "head: cannot open '\$f' for reading: No such file or directory" >&2; exit 1; } ;;
+esac
+exec $(command -v head) "\$@"
+EOS
+chmod +x "$TMP/flaky/head"
+out=$(PATH="$TMP/flaky:$PATH" "$AB" route 2>&1); rc=$?
+check "a heartbeat missing for two reads (its rename, seen across the bind mount) is read again : route host, not exit 3" "[ $rc -eq 0 ] && [ '$out' = 'host idle host.docker.internal 19223' ] && [ \"\$(cat '$TMP/flaky/n')\" -eq 3 ]"
 rm -f "$ARGS"
 out=$("$AB" up http://localhost:5173/ 2>&1); rc=$?
 check "up → running, URL echoed, endpoint printed" "[ $rc -eq 0 ] && grep -q '^host: running [0-9]* http://localhost:5173/$' <<<'$out' && grep -q 'host.docker.internal:19223' <<<'$out'"
@@ -201,6 +218,13 @@ check "--force : restart through another session's lock, said on stderr, Chromiu
 check "a script holds the browser : up, restart and down from another session exit 10, Chromium untouched ; the holder's children pass" "pid=\$(cut -d' ' -f3 '$CTL/host/state'); out=\$('$AB' up http://localhost:5173/other 2>&1); [ \$? -eq 10 ] && grep -q 'another session drives this browser (« e2e suite »' <<<\"\$out\" && ! '$AB' restart >/dev/null 2>&1 && ! '$AB' down >/dev/null 2>&1 && '$AB' stats >/dev/null 2>&1 && [ \"\$(cut -d' ' -f3 '$CTL/host/state')\" = \"\$pid\" ] && printf '{\"pid\":%s,\"host\":\"%s\",\"owner\":\"mine\",\"expires\":%s}\n' \$\$ \"\$(hostname)\" \$(( (\$(date +%s) + 600) * 1000 )) >'$TMP/locks/.cdp-lock-127.0.0.1-19223.json' && '$AB' up http://localhost:5173/ >/dev/null 2>&1"
 rm -f "$TMP/locks/.cdp-lock-127.0.0.1-19223.json"
 check "handoff refuses a URL outside the origins before anything" "! '$AB' handoff https://evil.test/ >/dev/null 2>&1 && [ ! -e '$CTL/host/window' ]"
+echo 3000 >"$FAKE/slow"
+out=$(AGENT_BROWSER_READY_S=10 "$AB" up http://localhost:5173/ 2>&1); rc=$?
+check "up answers running once DevTools does (3 s after the start) : the next call through the proxy gets 200, not 502" "[ $rc -eq 0 ] && grep -q '^host: running' <<<'$out' && curl -s http://127.0.0.1:19223/json/version | grep -qF '\"webSocketDebuggerUrl\":\"ws://127.0.0.1:19223/devtools/browser/agent\"'"
+echo 30000 >"$FAKE/slow"
+out=$(AGENT_BROWSER_READY_S=2 "$AB" up http://localhost:5173/ 2>&1); rc=$?
+check "DevTools never answers : exit 5 naming the endpoint, running not passed on" "[ $rc -eq 5 ] && grep -q 'DevTools did not answer on 127.0.0.1:19223 within 2s' <<<'$out' && ! grep -q '^host: running' <<<'$out'"
+rm -f "$FAKE/slow"
 "$AB" down >/dev/null 2>&1
 stop_host
 date +%s >"$CTL/heartbeat"
