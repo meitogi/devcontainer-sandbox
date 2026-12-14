@@ -15,7 +15,7 @@ into the image, so a commit touching them since the last tag is unreleased:
 git fetch --tags
 LAST=$(git describe --tags --abbrev=0)
 echo "last tag: $LAST  (package.json: $(python3 -c 'import json;print(json.load(open("package.json"))["version"])'))"
-git log --oneline "$LAST"..HEAD -- assets/ bin/ stacks/ Dockerfile cc-versions.json
+git log --oneline "$LAST"..HEAD -- assets/ bin/ keeper/ stacks/ Dockerfile cc-versions.json
 ```
 
 An empty log means nothing is pending and this file should hold only the
@@ -71,6 +71,16 @@ what that release carried. Since then:
 - **agent-browser / visual-loop guidance** — « stopped » is not « absent »
   (wake it with `agent-browser up`), never steal the user's focus, check
   `status` before `up` ; a ✓ capture is not proof until it is Read.
+- **Login keeper** — `keeper/creds-keeper` (baked as `/usr/local/bin/creds-keeper`)
+  + `post-start.d/57-creds-keeper.sh`. Every account slot on the shared creds
+  volume is refreshed 90 minutes before its token ends, by one keeper per
+  container under `sync-creds`' lock : the first one refreshes, the others find
+  a fresh slot, and a slot no container is on stays signed in. A refused refresh
+  takes another container's newer pair, else marks the slot `needs-login` and
+  notifies once ; a slot file is never blanked. `claude-account keeper` shows
+  each slot's state ; `CREDS_KEEPER=0` turns it off. The keeper is one
+  self-contained file, installable outside the image (`keeper/README.md`).
+  Knowledge sheet : `claude-accounts.md`, « The keeper ».
 - **Model router (opt-in)** — `bin/ll-router` + `post-start.d/87-ll-router.sh`.
   With `LL_ROUTER=1` in `.devcontainer/.env`, one Claude Code session can use
   Claude models (to Anthropic, untouched) and Ollama models (auth headers

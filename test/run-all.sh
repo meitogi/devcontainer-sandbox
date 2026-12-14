@@ -156,6 +156,13 @@ run "creds-watch (inotify/poll sync, slot switch, lock, StopFailure)" "$HAS_GNU"
     "needs GNU coreutils + bash 4 -> run it in the container" \
     bash test/creds-watch.test.sh
 
+# The login keeper (every slot refreshed before its token ends, under the
+# sync-creds lock), its launcher and `claude-account keeper`, on fake HOMEs,
+# with a stub `claude` that rotates refresh tokens as upstream does.
+run "creds-keeper (refresh once, recover, never blank, dry-run, lock)" "$HAS_GNU" \
+    "needs GNU coreutils + bash 4 -> run it in the container" \
+    bash test/creds-keeper.test.sh
+
 # The VS Code server logs mirror (the loop, its prune, its singleton) and the
 # post-start launcher that reads the opt-in from .env, on a tmp tree.
 run "vscode-logs-mirror (rsync pass, prune, singleton, hook 58)" "$HAS_GNU" \

@@ -28,7 +28,7 @@ ko()   { FAIL=$((FAIL+1)); printf '  ✘ %s\n' "$1" >&2; }
 check(){ if eval "$2"; then ok "$1"; else ko "$1"; fi }
 
 echo "== top-level layout =="
-EXPECTED_TOP=".dockerignore .github .gitignore CLAUDE.md Dockerfile EXTENDING.md LICENSE NEXT-UPDATE.md README.md RELEASING.md TESTING.md assets bin cc-versions.json docs package.json stacks test"
+EXPECTED_TOP=".dockerignore .github .gitignore CLAUDE.md Dockerfile EXTENDING.md LICENSE NEXT-UPDATE.md README.md RELEASING.md TESTING.md assets bin cc-versions.json docs keeper package.json stacks test"
 # .claude/ and .worktrees/ are local tooling — worktree-guard puts worktrees
 # under .claude/worktrees/ — and the Dockerfile COPYs named paths only, so they
 # never reach the image. Any other stray entry still fails.
@@ -60,7 +60,7 @@ ACTUAL_OPT="$(ls assets/opt | sort | tr '\n' ' ' | sed 's/ $//')"
 check "assets/opt holds exactly claude-general hooks knowledge shell-init.sh skills zshrc" "[ \"\$ACTUAL_OPT\" = \"\$EXPECTED_OPT\" ]"
 check "on-create.d has 2 fragments"   "[ \"\$(ls assets/opt/hooks/on-create.d/*.sh | wc -l)\" -eq 2 ]"
 check "post-create.d has 4 fragments" "[ \"\$(ls assets/opt/hooks/post-create.d/*.sh | wc -l)\" -eq 4 ]"
-check "post-start.d has 25 fragments" "[ \"\$(ls assets/opt/hooks/post-start.d/*.sh | wc -l)\" -eq 25 ]"
+check "post-start.d has 26 fragments" "[ \"\$(ls assets/opt/hooks/post-start.d/*.sh | wc -l)\" -eq 26 ]"
 check "skills/ has 13 dirs and no loader script" \
   "[ \"\$(find assets/opt/skills -mindepth 1 -maxdepth 1 -type d | wc -l)\" -eq 13 ] && [ ! -e assets/opt/skills/sync-skills.sh ]"
 # The hook that runs the resolver must not prefer a project's v2 loader: that
@@ -286,7 +286,7 @@ for phase in on-create post-create post-start; do
   case "$phase" in
     on-create)   want=2 ;;
     post-create) want=4 ;;
-    post-start)  want=25 ;;
+    post-start)  want=26 ;;
   esac
   n="$(printf '%s\n' "$out" | grep -c 'WOULD RUN' || true)"
   check "devc-hook $phase --dry-run enumerates $want fragment(s)" "[ \"$n\" -eq $want ]"

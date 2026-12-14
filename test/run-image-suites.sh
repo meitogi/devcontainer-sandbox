@@ -68,7 +68,7 @@ OPT=$(docker run --rm "$IMG" ls /opt/devcontainer/base | sort | tr '\n' ' ' | se
 # docs/ is COPYed from the repo root, not from assets/opt/, so this list is one
 # entry longer than the one manifest.test.sh freezes — that one is the source
 # directory, this one is what the built image actually holds.
-eq "opt/devcontainer/base layout" "$OPT" "docs hooks knowledge shell-init.sh skills zshrc"
+eq "opt/devcontainer/base layout" "$OPT" "claude-general docs hooks knowledge shell-init.sh skills zshrc"
 
 NHOSTS=$(docker run --rm "$IMG" python3 /usr/local/bin/compile-policy.py \
            --list-hosts /etc/devcontainer-firewall/domains.d/00-base.txt | wc -l | tr -d ' ')
@@ -86,11 +86,13 @@ HOOKS=$(docker run --rm "$IMG" bash -lc '
 # back to 20 with 95-boot-summary.sh (the boot closing panel), then 21 with
 # 56-creds-watch.sh (token propagation between containers), then 22 with
 # 58-vscode-logs-mirror.sh (the server's logs out of the container), then 23
-# with 87-ll-router.sh (the opt-in model router).
-eq "devc-hook fragments on-create/post-create/post-start" "$HOOKS" "2/4/23"
+# with 87-ll-router.sh (the opt-in model router), then 25 with 77 and
+# 78 (the two memory volumes), then 26 with 57-creds-keeper.sh (every account
+# slot refreshed before its token ends).
+eq "devc-hook fragments on-create/post-create/post-start" "$HOOKS" "2/4/26"
 
 echo "  — workspace-free integrations (a project ships no shell plumbing) —"
-for b in sync-creds creds-watch sync-skills install-extensions session-hibernate vscode-logs-mirror ll-router; do
+for b in sync-creds creds-watch creds-keeper sync-skills install-extensions session-hibernate vscode-logs-mirror ll-router claude-general claude-memory; do
   docker run --rm "$IMG" test -x "/usr/local/bin/$b" \
     && ok "/usr/local/bin/$b baked" || ko "/usr/local/bin/$b missing"
 done
