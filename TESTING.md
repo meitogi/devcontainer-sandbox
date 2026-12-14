@@ -1,6 +1,6 @@
 # Image test catalogue
 
-**1009 assertions**, each documented twice: what it protects, in plain
+**1043 assertions**, each documented twice: what it protects, in plain
 language and with no prerequisites — then the mechanism, for whoever touches
 the code.
 
@@ -57,6 +57,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`toolkit`](#toolkit) | container | 126 | can someone bring their own patcher, refuse one, override one, and move between versions? |
 | [`claude-account`](#claude-account) | container | 15 | can a container switch subscription without touching anyone else's login? |
 | [`creds-watch`](#creds-watch) | container | 16 | does a token refreshed elsewhere reach this container within seconds, and only the right slot? |
+| [`creds-keeper`](#creds-keeper) | container | 15 | is every account kept signed in, refreshed once for all containers, and never blanked? |
 | [`vscode-logs-mirror`](#vscode-logs-mirror) | container | 17 | do the VS Code server's logs reach the workspace mount, current and complete, without a second daemon? |
 | [`session-signals`](#session-signals) | container | 6 | do the two clock-watching hooks still propose, and stay silent otherwise? |
 | [`devc-sweep`](#devc-sweep) | container | 58 | can the container reclaim its own disk without touching anything still in use? |
@@ -81,7 +82,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`port-gate strict`](#port-gate-strict) | host | 24 | …and the same, with mitmproxy in the path? |
 | [`extend`](#extend) | host | 34 | and if someone builds from ours? |
 
-The twenty rows above make up the total of **1060**, and nothing else counts
+The twenty rows above make up the total of **1075**, and nothing else counts
 toward it: that is the definition of "one complete pass". The figures count
 *documented* claims — the rows of the tables below — not the lines a run
 prints: a table row covering "one assertion per shipped binary" is one claim
@@ -157,8 +158,8 @@ are cheapest.
 | Assertion | What it guarantees | Mechanism |
 |---|---|---|
 | top-level entries are exactly the manifest | Nothing appears or disappears at the root without a deliberate decision. A forgotten draft doesn't ship in a public image. | Root `ls` compared to a literal `EXPECTED_TOP` list. |
-| bin/ holds exactly the 26 shipped binaries | The shipped toolbox is the one we think it is — no extra script, none missing. | `ls bin` compared to `EXPECTED_BIN`. |
-| assets/opt holds exactly hooks knowledge shell-init.sh skills zshrc | The source tree of `/opt/devcontainer/base` is frozen — the image adds `docs/` there from the repo root, and the image suite freezes that side. | `ls assets/opt` compared to a list. |
+| bin/ holds exactly the 29 shipped binaries | The shipped toolbox is the one we think it is — no extra script, none missing. | `ls bin` compared to `EXPECTED_BIN`. |
+| assets/opt holds exactly claude-general hooks knowledge shell-init.sh skills zshrc | The source tree of `/opt/devcontainer/base` is frozen — the image adds `docs/` there from the repo root, and the image suite freezes that side. | `ls assets/opt` compared to a list. |
 | etc-firewall holds exactly addons dnsmasq.conf domains.d policy.d tests | Same for the shipped firewall config. | `ls assets/etc-firewall` compared to a list. |
 
 ### Execute permissions — 13 assertions
@@ -197,10 +198,10 @@ And the two exceptions:
 |---|---|---|
 | on-create.d has 2 fragments | The number of startup steps is known and intended; none gets added by accident. | `find … -name '*.sh' \| wc -l`. |
 | post-create.d has 4 fragments | Same. | Same. |
-| post-start.d has 23 fragments | Same — it's the busiest phase. | Same. |
+| post-start.d has 26 fragments | Same — it's the busiest phase. | Same. |
 | the doc the boot panel links to exists | The panel prints a URL to whoever just got a warning; a link into the repository is only as good as the file at the end of it. | `docs/boot-warnings.md` and `docs/index.md` present, and `bin/boot-summary` names that exact file. |
 | no lifecycle fragment draws a box | One fact, one line. Five fragments used to draw a `╔═══╗` each, independently, so they stacked — and the update probe spent eight framed lines on a single fact. The frame belongs to the boot panel, and the panel is `bin/boot-summary`, not a fragment. | `grep -r '╔' assets/opt/hooks/`: no hit. |
-| skills/ has 10 dirs and no loader script | The shipped skill set is frozen, and the single-layer v2 loader cannot come back at the skills-layer root. | Directory count + absence of the script. |
+| skills/ has 13 dirs and no loader script | The shipped skill set is frozen, and the single-layer v2 loader cannot come back at the skills-layer root. | Directory count + absence of the script. |
 | 75-skills-sync does not prefer a workspace loader | The hook that installs skills cannot be steered by a project's leftover v2 loader — the branch that preferred it installed the project layer alone and dropped base + ext silently. | `grep` for the old workspace path in the fragment: absent. |
 | knowledge/ has 10 files | The shipped knowledge sheets are complete. | Count. |
 | INDEX.md links `<topic>.md` — one per sheet | A sheet nobody links is a sheet nobody loads: `INDEX.md` is what Claude reads to decide which file to pull, so the count alone guarantees nothing. | For each `knowledge/*.md` but `INDEX.md`, `grep` for a markdown link to it in `INDEX.md`. |
@@ -696,6 +697,41 @@ print `⊘ skipped`, never ✔; the replay inside the image runs them.
 | post-start.d/56 skips when it must | No daemon where there is nothing to propagate or the user said no. | Exact message and no pidfile for `CREDS_WATCH=0`, a missing creds volume, and a local Ollama `.env` (`DEVC_ENV_FILE`). |
 | post-start.d/56 starts it once | A boot starts the daemon; a second run of the hook starts nothing. | `✓ creds-watch started (pid …)`, exit 0; then `already running (pid N)` and one process on that home. |
 | post-start.d/85 registers StopFailure on authentication_failed | A turn that fails on auth pulls the freshest token at once, beside the existing Stop / SessionEnd entries; a second run changes nothing. | Hook on a tmp `settings.json` (`LOCAL_DIR`): `StopFailure` = matcher `authentication_failed` → `sh …sync-creds`, Stop and SessionEnd with an empty matcher; sha256 unchanged on the second run, which prints `already registered`. |
+
+---
+
+## `creds-keeper` — every login refreshed once, for everybody {#creds-keeper}
+
+**15 assertions · container · [`test/creds-keeper.test.sh`](test/creds-keeper.test.sh)**
+
+`creds-watch` carries a refreshed token around; nothing refreshed a slot no
+container was on, and two refreshes of one login from two copies sign one of
+them out. `keeper/creds-keeper` is the one place that refreshes: every slot,
+90 minutes before its token ends, under `sync-creds`' lock, by having Claude
+Code itself refresh a private copy (`claude auth status`), then renaming the
+new pair over the slot. Here `claude` is a stub that behaves as 2.1.322 was
+measured to: it refreshes only a pair in its last 5 minutes, rotates (a spent
+refresh token is refused), blanks its copy on a refusal and leaves it alone
+when the endpoint is down. Fake volumes only, every token named `fake-*`, the
+payload read back on the receiving side.
+
+| Assertion | What it guarantees | Mechanism |
+|---|---|---|
+| a due slot is refreshed once, every slot of the volume | The root and every `accounts/<name>/` are kept, not only the one a container is on; a slot with time left is not touched. | Three slots (30 min left, expired, 6 h left): 2 refreshes upstream, minted access **and** refresh token on both, 8 h of life, the third byte-identical. |
+| the write is whole | A reader never sees half a pair, the other keys of the file survive, the secret keeps its mode. | `mcpOAuth` kept, mode 600, no `.keeper-work` left, the old refresh token in the stub's spent list. |
+| keeper.json and keeper-alive.json never hold a token | What other programs read to know a slot's state is safe to read. | `state`, `lastRefresh.by`; `grep -c fake-` over the log and every JSON it wrote is 0. |
+| a second pass refreshes nothing | A fresh slot costs no request. | 0 new refreshes; `status` prints one line per slot and no token. |
+| two keepers at once: exactly one refresh | Every container runs its own keeper; the lock and the re-read under it make the first act and the second find a fresh slot. | Two `--once` in parallel on a slowed stub: 1 refresh, 0 refusals, both exit 0. |
+| refused, then a newer pair appears: recovered | A refusal means somebody else refreshed first; their pair is taken, the slot is never blanked. | A spent refresh token; a newer pair lands in this machine's folder during the wait: the slot holds it, state `fresh`, log says recovered. |
+| a newer local pair is taken before any refresh; never into another slot | The newest pair wins, as `sync-creds` decides, and only for the slot this machine is on. | 0 refreshes; a container on `default` leaves `accounts/perso` alone. |
+| refused everywhere: needs-login, file untouched | A dead login is said once and left exactly as it was. | Slot checksum identical, `state needs-login`, exit 1, one notification naming the slot, `⚠ … refresh request refused` in the log. |
+| a dead token is not tried again; a login clears it | No retry loop on a token that can only be refused. | Second pass: no new refusal, no second notification; a new pair in the slot: `fresh`, exit 0. |
+| the endpoint does not answer: nothing lost | A network failure is not a refusal. | Slot untouched, `state due`, the error kept, exit 0; the next pass refreshes. |
+| an interrupted refresh is taken back | A keeper killed between Claude Code's refresh and the rename leaves the only live pair in its work folder. | A newer pair planted in `.keeper-work/`: the slot holds it, nothing asked upstream. |
+| --dry-run writes nothing | The keeper can be pointed at a real volume to read it. | Tree checksums identical, no `keeper*.json`, « would refresh » per due slot. |
+| the lock is sync-creds' | A sync, a switch and a refresh never interleave. | A held `.sync-creds.lock`: skipped and said. `claude-account use` during a slowed refresh waits, then the container holds the refreshed pair whole. |
+| the daemon: one per machine; post-start.d/57 | A boot starts it once, and not where there is nothing to keep. | `start` twice: one process, `already running`; the hook's three skips (`CREDS_KEEPER=0`, no volume, local Ollama) and its start. |
+| claude-account keeper | The image's account tool shows the keeper's view, and says when there is none. | The status lines for the fake volume; without the program on the PATH: `creds-keeper is not installed`, exit 1. |
 
 ---
 
@@ -1448,7 +1484,7 @@ repo's scripts. Requires Docker.
 
 ## `image` — the actually-built image {#image}
 
-**59 assertions · host, Docker · [`test/run-image-suites.sh`](test/run-image-suites.sh)**
+**60 assertions · host, Docker · [`test/run-image-suites.sh`](test/run-image-suites.sh)**
 
 Up to here everything was about the **code**. Here we interrogate the
 **artifact**: what got built, then what happens when you actually start it.
@@ -1465,6 +1501,7 @@ Up to here everything was about the **code**. Here we interrogate the
 | devc-hook fragments on-create/post-create/post-start | The dispatcher finds its steps in the real layout. | `--dry-run` in the container. |
 | /usr/local/bin/sync-creds baked | The credential-sync tool is shipped. | File present. |
 | /usr/local/bin/creds-watch baked | The daemon that carries a refreshed token between containers is shipped. | File present. |
+| /usr/local/bin/creds-keeper baked | The daemon that refreshes every account slot before its token ends is shipped. | File present. |
 | inotifywait baked | creds-watch reacts to a write in under a second instead of falling back to its 5 s poll. | `command -v inotifywait`. |
 | /usr/local/bin/sync-skills baked | The skill installer is shipped. | File present. |
 | /usr/local/bin/install-extensions baked | The extension installer is shipped. | File present. |

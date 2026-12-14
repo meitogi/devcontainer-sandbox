@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+"""creds-keeper — keeps every Claude Code login alive, for every machine that shares it.
+
+A Claude Code login is a pair: an access token (hours) and a refresh token that
+ROTATES — once used it is dead. Two programs refreshing one login from two
+copies leave one of them signed out. The keeper is the one place that refreshes:
+well before the access token ends, under a lock every party shares, written back
+by rename, and it never blanks a login.
+
+    creds-keeper [--once] [--dry-run]   keep the slots (a daemon ; --once: one pass)
+    creds-keeper start | stop           the daemon, detached / stopped
+    creds-keeper status                 one line per slot, never a token
+
+Slots: <root>/.credentials.json is slot "default", <root>/accounts/<name>/ the
+others. One file, python3 standard library only ; README.md beside it.
+
+Environment (all optional):
+  CREDS_KEEPER_ROOT        the slots' root. Default: $SHARED_DIR, else
+                           ~/.claude-creds when it exists, else the local folder.
+  CREDS_KEEPER_LOCAL       this machine's Claude folder. Default: $LOCAL_DIR,
+                           else $CLAUDE_CONFIG_DIR, else ~/.claude.
+  CREDS_KEEPER_MARGIN_MIN  refresh when less than this is left (90).
+  CREDS_KEEPER_TICK        seconds between two passes (300).
+  CREDS_KEEPER_CLAUDE      the Claude Code program (claude).
+  CREDS_KEEPER_TIMEOUT     seconds a refresh may take (15).
+  CREDS_KEEPER_LOCK_WAIT   seconds to wait for the lock (30).
+  CREDS_KEEPER_RESYNC      seconds to look for another machine's fresher pair
+                           after a refused refresh (10).
+  CREDS_KEEPER_NOTIFY      a command run with one argument, the message, when a
+                           slot needs a login.
+  CREDS_KEEPER_PIDFILE     /tmp/creds-keeper-<uid>.pid
+  CREDS_KEEPER_LOG         `start` only: /tmp/creds-keeper-<uid>.log
+"""
+
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+VERSION = 1
+NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
+CRED = '.credentials.json'
+# What the refreshing child may inherit: where to find programs, and how to reach the network.
+PASSED = ('PATH', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy',
+          'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR')
+
+
+def env_int(name, default):
+    try:
+        return int(os.environ.get(name, '') or default)
+    except ValueError:
+        return default
+
+
+HOME = os.path.expanduser('~')
+LOCAL = os.environ.get('CREDS_KEEPER_LOCAL') or os.environ.get('LOCAL_DIR') or os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude')
+_shared = os.path.join(HOME, '.claude-creds')
+ROOT = os.environ.get('CREDS_KEEPER_ROOT') or os.environ.get('SHARED_DIR') or (_shared if os.path.isdir(_shared) else LOCAL)
+MARGIN = env_int('CREDS_KEEPER_MARGIN_MIN', 90) * 60_000
+TICK = env_int('CREDS_KEEPER_TICK', 300)
+CLAUDE = os.environ.get('CREDS_KEEPER_CLAUDE') or 'claude'
+TIMEOUT = env_int('CREDS_KEEPER_TIMEOUT', 15)
+LOCK_WAIT = env_int('CREDS_KEEPER_LOCK_WAIT', 30)
+RESYNC = env_int('CREDS_KEEPER_RESYNC', 10)
+NOTIFY = os.environ.get('CREDS_KEEPER_NOTIFY', '')
+PIDFILE = os.environ.get('CREDS_KEEPER_PIDFILE') or '/tmp/creds-keeper-%d.pid' % os.getuid()
+LOG = os.environ.get('CREDS_KEEPER_LOG') or '/tmp/creds-keeper-%d.log' % os.getuid()
+HOST = socket.gethostname()
+ALIVE = os.path.join(ROOT, 'keeper-alive.json')
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def stamp(ms=None):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime((ms if ms is not None else now_ms()) / 1000))
+
+
+def say(line):
+    print('%s creds-keeper: %s' % (time.strftime('%F %T'), line), flush=True)
+
+
+def note(mark, line):
+    """An action line: the mark at column 0, as the other tools of a boot log print it."""
+    print('%s %s creds-keeper: %s' % (mark, time.strftime('%F %T'), line), flush=True)
+
+
+def span(ms):
+    minutes = int(abs(ms) / 60_000)
+    if minutes >= 2880:
+        return '%d d' % (minutes // 1440)
+    return '%d h %02d' % (minutes // 60, minutes % 60) if minutes >= 60 else '%d min' % minutes
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path, data):
+    """Beside the target then renamed: a reader never sees half a file. Mode 600."""
+    tmp = '%s.keeper.%d' % (path, os.getpid())
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+        json.dump(data, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def oauth_of(path):
+    """The login a credentials file holds, or None when it holds none that can be used."""
+    whole = read_json(path)
+    pair = whole.get('claudeAiOauth') if isinstance(whole, dict) else None
+    if not isinstance(pair, dict) or not pair.get('accessToken'):
+        return None
+    return pair
+
+
+def expires(pair):
+    try:
+        return int(pair.get('expiresAt') or 0) if pair else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def slots():
+    found = [('default', ROOT)]
+    accounts = os.path.join(ROOT, 'accounts')
+    if os.path.isdir(accounts):
+        for name in sorted(os.listdir(accounts)):
+            if name != 'default' and NAME_RE.match(name) and os.path.isdir(os.path.join(accounts, name)):
+                found.append((name, os.path.join(accounts, name)))
+    return found
+
+
+def active_here():
+    """The slot this machine's own Claude folder is on: first word of .active-account, else default."""
+    try:
+        with open(os.path.join(LOCAL, '.active-account')) as f:
+            name = (f.read().split() or [''])[0]
+    except OSError:
+        name = ''
+    return name if NAME_RE.match(name) else 'default'
+
+
+class Lock:
+    """The one lock every writer of a slot takes (sync-creds and claude-account use it too)."""
+
+    def __init__(self):
+        self.path = os.path.join(ROOT, '.sync-creds.lock')
+        self.fd = None
+
+    def __enter__(self):
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        end = time.time() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.time() >= end:
+                    os.close(self.fd)
+                    self.fd = None
+                    raise TimeoutError(self.path)
+                time.sleep(0.1)
+
+    def __exit__(self, *_):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def copy_file(src, dst):
+    tmp = '%s.keeper.%d' % (dst, os.getpid())
+    shutil.copyfile(src, tmp)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, dst)
+
+
+def sync_local(name, folder):
+    """Newest wins between this machine's own folder and the slot it is on — sync-creds' rule,
+    so a machine without sync-creds still gets the pair the keeper (or anybody) refreshed.
+    Returns what it did, or None."""
+    if os.path.realpath(LOCAL) == os.path.realpath(folder) or name != active_here() or not os.path.isdir(LOCAL):
+        return None
+    mine, theirs = os.path.join(LOCAL, CRED), os.path.join(folder, CRED)
+    local, slot = oauth_of(mine), oauth_of(theirs)
+    now = now_ms()
+    if local and (not slot or local['accessToken'] != slot['accessToken']) and expires(local) > max(expires(slot), now):
+        copy_file(mine, theirs)
+        return 'taken from this machine'
+    if slot and (not local or local['accessToken'] != slot['accessToken']) and expires(slot) > max(expires(local), now):
+        copy_file(theirs, mine)
+        return 'given to this machine'
+    return None
+
+
+def refresh(folder, dry=False):
+    """Has Claude Code itself refresh a private copy of the slot's pair, then renames the new pair
+    over the slot. The slot file is not touched until the new pair is whole.
+    Returns 'refreshed', 'refused' (the refresh token is dead) or 'unreached: <why>'."""
+    work = os.path.join(folder, '.keeper-work')
+    cfg = os.path.join(work, 'cfg')
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(cfg, mode=0o700)
+    os.chmod(work, 0o700)
+    os.makedirs(os.path.join(work, 'home'), mode=0o700)
+    whole = read_json(os.path.join(folder, CRED))
+    before = dict(whole['claudeAiOauth'])
+    # The copy says « expired » : Claude Code refreshes a login only in its last minutes.
+    write_json(os.path.join(cfg, CRED), {**whole, 'claudeAiOauth': {**before, 'expiresAt': 0}})
+    write_json(os.path.join(cfg, '.claude.json'), {'hasCompletedOnboarding': True})
+    env = {k: os.environ[k] for k in PASSED if k in os.environ}
+    env.update(HOME=os.path.join(work, 'home'), CLAUDE_CONFIG_DIR=cfg, TERM='dumb', NOTIFY_SUPPRESS_SESSION='1')
+    why = None
+    try:
+        subprocess.run([CLAUDE, 'auth', 'status'], env=env, cwd=work, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=TIMEOUT)
+    except FileNotFoundError:
+        why = 'no `%s` program on the PATH' % CLAUDE
+    except subprocess.TimeoutExpired:
+        why = '`%s auth status` gave no answer in %d s' % (CLAUDE, TIMEOUT)
+    after = (read_json(os.path.join(cfg, CRED)) or {}).get('claudeAiOauth')
+    try:
+        if not isinstance(after, dict):
+            return 'unreached: %s' % (why or 'the copy came back unreadable')
+        if not after.get('accessToken') and not after.get('refreshToken'):
+            return 'refused'
+        if after.get('accessToken') == before.get('accessToken') or expires(after) <= now_ms():
+            return 'unreached: %s' % (why or 'the token endpoint did not answer')
+        write_json(os.path.join(folder, CRED), {**whole, 'claudeAiOauth': after})
+        return 'refreshed'
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def adopt_leftover(folder):
+    """A keeper killed between Claude Code's refresh and the rename left the only live pair in its
+    work folder: take it when it is newer than the slot's."""
+    work = os.path.join(folder, '.keeper-work')
+    if not os.path.isdir(work):
+        return False
+    left = oauth_of(os.path.join(work, 'cfg', CRED))
+    slot_file = os.path.join(folder, CRED)
+    taken = False
+    if left and left.get('refreshToken') and expires(left) > max(expires(oauth_of(slot_file)), now_ms()):
+        whole = read_json(slot_file) or {}
+        write_json(slot_file, {**whole, 'claudeAiOauth': left})
+        taken = True
+    shutil.rmtree(work, ignore_errors=True)
+    return taken
+
+
+def notify(message):
+    if not NOTIFY:
+        return
+    try:
+        subprocess.run(shlex.split(NOTIFY) + [message], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def record(folder, was, state, pair, **more):
+    """keeper.json of a slot — never a token in it. Rewritten only when something changed."""
+    kept = {'v': VERSION, 'state': state, 'expiresAt': expires(pair),
+            'signInEndsAt': (pair or {}).get('refreshTokenExpiresAt'),
+            'lastRefresh': (was or {}).get('lastRefresh'), 'lastError': (was or {}).get('lastError'),
+            'refused': (was or {}).get('refused')}
+    kept.update(more)
+    if kept != was:
+        write_json(os.path.join(folder, 'keeper.json'), kept)
+    return kept
+
+
+def keep(name, folder, dry):
+    """One slot, one pass. Returns its state."""
+    path = os.path.join(folder, CRED)
+    try:
+        with Lock():
+            was = read_json(os.path.join(folder, 'keeper.json'))
+            if not dry:
+                if adopt_leftover(folder):
+                    note('✓', '%s: took back the pair an interrupted refresh had left' % name)
+                moved = sync_local(name, folder)
+                if moved:
+                    say('%s: newest pair %s' % (name, moved))
+            pair = oauth_of(path)
+            if not pair or not pair.get('refreshToken'):
+                say('%s: no login in this slot' % name)
+                return 'no-login' if dry or not os.path.isdir(folder) else record(folder, was, 'no-login', None)['state']
+            left = expires(pair) - now_ms()
+            refused = (was or {}).get('refused')
+            if left > MARGIN:
+                say('%s: fresh, %s left' % (name, span(left)))
+                return 'fresh' if dry else record(folder, was, 'fresh', pair, lastError=None, refused=None)['state']
+            if refused == expires(pair):
+                say('%s: needs a login (its refresh token was refused)' % name)
+                return 'needs-login'
+            when = 'expired %s ago' % span(left) if left <= 0 else '%s left' % span(left)
+            if dry:
+                say('%s: due, %s — would refresh' % (name, when))
+                return 'due'
+            record(folder, was, 'refreshing', pair)
+            was = read_json(os.path.join(folder, 'keeper.json'))
+            outcome = refresh(folder)
+            if outcome == 'refreshed':
+                pair = oauth_of(path)
+                moved = sync_local(name, folder)
+                note('✓', '%s: refreshed (%s), %s left%s' % (name, when, span(expires(pair) - now_ms()), ' ; ' + moved if moved else ''))
+                return record(folder, was, 'fresh', pair, lastRefresh={'at': stamp(), 'by': HOST}, lastError=None, refused=None)['state']
+            if outcome != 'refused':
+                note('⚠', '%s: refresh not done — %s ; next try in %d s' % (name, outcome[len('unreached: '):], TICK))
+                return record(folder, was, 'due', pair, lastError={'at': stamp(), 'what': outcome[len('unreached: '):]})['state']
+            dead = expires(pair)
+    except TimeoutError:
+        note('⚠', '%s: the lock stayed busy %d s, skipped until the next pass' % (name, LOCK_WAIT))
+        return 'busy'
+    # Refused : another machine may have refreshed this login first. Its pair reaches the slot
+    # through its own sync, which needs the lock — so wait outside it, then look again.
+    end = time.time() + RESYNC
+    while True:
+        try:
+            with Lock():
+                sync_local(name, folder)
+                pair = oauth_of(path)
+                was = read_json(os.path.join(folder, 'keeper.json'))
+                if pair and expires(pair) > max(dead, now_ms()):
+                    note('✓', '%s: refresh refused, recovered — a newer pair was there, %s left' % (name, span(expires(pair) - now_ms())))
+                    state = 'fresh' if expires(pair) - now_ms() > MARGIN else 'due'
+                    return record(folder, was, state, pair, lastError=None, refused=None)['state']
+                if time.time() >= end:
+                    note('⚠', '%s: refresh request refused and no newer pair anywhere — needs a login' % name)
+                    record(folder, was, 'needs-login', pair, refused=dead, lastError={'at': stamp(), 'what': 'refresh refused'})
+                    notify('Claude account « %s » needs a login again : its refresh was refused.' % name)
+                    return 'needs-login'
+        except TimeoutError:
+            if time.time() >= end:
+                return 'busy'
+        time.sleep(1)
+
+
+def beat():
+    """Says a keeper is alive on this root, for whoever needs to know before relying on it."""
+    try:
+        with Lock():
+            alive = read_json(ALIVE) or {}
+            keepers = alive.get('keepers') if isinstance(alive.get('keepers'), dict) else {}
+            day = now_ms() - 86_400_000
+            keepers = {h: k for h, k in keepers.items() if isinstance(k, dict) and k.get('atMs', 0) > day}
+            keepers[HOST] = {'at': stamp(), 'atMs': now_ms(), 'pid': os.getpid(), 'tickS': TICK, 'marginMin': MARGIN // 60_000}
+            write_json(ALIVE, {'v': VERSION, 'keepers': keepers})
+    except (TimeoutError, OSError):
+        pass
+
+
+def one_pass(dry):
+    states = []
+    for name, folder in slots():
+        try:
+            states.append(keep(name, folder, dry))
+        except Exception as e:  # one slot's trouble never stops the others, nor the daemon
+            note('⚠', '%s: %s: %s' % (name, type(e).__name__, e))
+            states.append('error')
+    if not dry:
+        beat()
+    return states
+
+
+def hold_pidfile():
+    fd = os.open(PIDFILE, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    os.ftruncate(fd, 0)
+    os.write(fd, b'%d\n' % os.getpid())
+    return fd
+
+
+def running_pid():
+    fd = os.open(PIDFILE, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return None
+    except OSError:
+        with open(PIDFILE) as f:
+            return (f.read().split() or ['?'])[0]
+    finally:
+        os.close(fd)
+
+
+def cmd_run(once, dry):
+    if not os.path.isdir(ROOT):
+        say('no folder at %s, nothing to keep' % ROOT)
+        return 1
+    if once or dry:
+        states = one_pass(dry)
+        return 1 if 'needs-login' in states else 0
+    if hold_pidfile() is None:
+        say('already running (pid %s)' % running_pid())
+        return 0
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    say('keeping %s — margin %d min, a pass every %d s' % (ROOT, MARGIN // 60_000, TICK))
+    while True:
+        one_pass(False)
+        time.sleep(TICK)
+
+
+def cmd_start():
+    pid = running_pid()
+    if pid:
+        print('✓ creds-keeper already running (pid %s)' % pid)
+        return 0
+    with open(LOG, 'a') as log:
+        child = subprocess.Popen([sys.executable, os.path.abspath(__file__)], stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=log, start_new_session=True, close_fds=True)
+    for _ in range(30):  # until it holds its pidfile : a `status` right after must see it
+        if running_pid() or child.poll() is not None:
+            break
+        time.sleep(0.1)
+    print('✓ creds-keeper started (pid %d, log %s)' % (child.pid, LOG))
+    return 0
+
+
+def cmd_stop():
+    pid = running_pid()
+    if not pid or not pid.isdigit():
+        print('creds-keeper is not running')
+        return 0
+    os.kill(int(pid), signal.SIGTERM)
+    print('✓ creds-keeper stopped (pid %s)' % pid)
+    return 0
+
+
+def cmd_status():
+    now = now_ms()
+    alive = (read_json(ALIVE) or {}).get('keepers') or {}
+    pid = running_pid()
+    last = max(alive.values(), key=lambda k: k.get('atMs', 0)) if alive else None
+    seen = 'last pass %s ago by %s' % (span(now - last['atMs']), [h for h in alive if alive[h] is last][0]) if last else 'no keeper has ever run on %s' % ROOT
+    print('keeper : %s · %s' % ('running here (pid %s)' % pid if pid else 'not running here', seen))
+    for name, folder in slots():
+        pair, kept = oauth_of(os.path.join(folder, CRED)), read_json(os.path.join(folder, 'keeper.json')) or {}
+        if not pair or not pair.get('refreshToken'):
+            print('  %-12s no-login' % name)
+            continue
+        left = expires(pair) - now
+        state = kept.get('state') or 'unkept'
+        if state in ('fresh', 'due', 'unkept', 'refreshing') and kept.get('refused') != expires(pair):
+            state = ('fresh' if left > MARGIN else 'due') if state != 'unkept' else 'unkept'
+        line = '  %-12s %-11s %s' % (name, state, 'expires in %s' % span(left) if left > 0 else 'expired %s ago' % span(left))
+        ends = pair.get('refreshTokenExpiresAt')
+        if isinstance(ends, (int, float)):
+            line += ' · sign-in ends in %s' % span(ends - now) if ends > now else ' · sign-in ended'
+        if kept.get('lastRefresh'):
+            line += ' · last refresh %s by %s' % (kept['lastRefresh'].get('at'), kept['lastRefresh'].get('by'))
+        if kept.get('lastError'):
+            line += ' · last error %s : %s' % (kept['lastError'].get('at'), kept['lastError'].get('what'))
+        print(line)
+    return 0
+
+
+def main(argv):
+    flags = [a for a in argv if a.startswith('-')]
+    words = [a for a in argv if not a.startswith('-')]
+    if any(f not in ('--once', '--dry-run') for f in flags) or len(words) > 1 or (words and words[0] not in ('run', 'start', 'stop', 'status')):
+        sys.stderr.write(__doc__.split('\n\n')[2] + '\n')
+        return 2
+    verb = words[0] if words else 'run'
+    if verb == 'start':
+        return cmd_start()
+    if verb == 'stop':
+        return cmd_stop()
+    if verb == 'status':
+        return cmd_status()
+    return cmd_run('--once' in flags, '--dry-run' in flags)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(0)

@@ -86,11 +86,12 @@ HOOKS=$(docker run --rm "$IMG" bash -lc '
 # back to 20 with 95-boot-summary.sh (the boot closing panel), then 21 with
 # 56-creds-watch.sh (token propagation between containers), then 22 with
 # 58-vscode-logs-mirror.sh (the server's logs out of the container), then 23
-# with 87-ll-router.sh (the opt-in model router).
-eq "devc-hook fragments on-create/post-create/post-start" "$HOOKS" "2/4/23"
+# with 87-ll-router.sh (the opt-in model router), then 24 with
+# 57-creds-keeper.sh (every account slot refreshed before its token ends).
+eq "devc-hook fragments on-create/post-create/post-start" "$HOOKS" "2/4/24"
 
 echo "  — workspace-free integrations (a project ships no shell plumbing) —"
-for b in sync-creds creds-watch sync-skills install-extensions session-hibernate vscode-logs-mirror ll-router claude-ll; do
+for b in sync-creds creds-watch creds-keeper sync-skills install-extensions session-hibernate vscode-logs-mirror ll-router claude-ll; do
   docker run --rm "$IMG" test -x "/usr/local/bin/$b" \
     && ok "/usr/local/bin/$b baked" || ko "/usr/local/bin/$b missing"
 done

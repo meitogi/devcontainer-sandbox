@@ -13,6 +13,7 @@
 - [What `use` does](#what-use-does)
 - [Who reads the resolver](#who-reads-the-resolver)
 - [Token propagation between containers](#token-propagation-between-containers)
+- [The keeper](#the-keeper)
 - [1.9.x compatibility](#19x-compatibility)
 - [Limits](#limits)
 
@@ -46,6 +47,7 @@ point outside the volume.
 | `claude-account path` | the active account's shared `.credentials.json` |
 | `claude-account use <name> [--yes]` | switch (below) |
 | `claude-account remove <name> [--yes]` | delete `accounts/<name>`. It refuses `default` and the active account |
+| `claude-account keeper` | what [the keeper](#the-keeper) says of every slot: state, time left, last refresh. Read only, never a token |
 
 The terminal shows the live line under the boot panel, for example
 `Claude account : perso (me@example.com) · token valid until 14:32`. The
@@ -143,6 +145,59 @@ these pieces:
 
 A 1.9.x container on the same volume has none of this. It still gets the
 token at its own `Stop`, at terminal open and at boot.
+
+## The keeper
+
+`creds-watch` carries a refreshed token around, but nothing refreshed a slot
+**no container is on**, and Claude Code refreshes only in a token's last
+5 minutes (measured on 2.1.322) — late enough for two containers to race.
+`creds-keeper` is the one place that refreshes, for every slot:
+
+```
+ creds volume (shared by every container)        container 1                    container 2 (older image)
+ ├─ .sync-creds.lock ◀──── flock ──────────── creds-keeper (every slot) ──┐
+ ├─ .credentials.json        (default)     ◀─ sync-creds ◀─ creds-watch   │     its CLI refreshes itself,
+ ├─ accounts/<s>/.credentials.json         ◀──────────── refresh ─────────┘     in the last 5 minutes
+ ├─ accounts/<s>/keeper.json   (state, no token)
+ └─ keeper-alive.json          (who keeps this volume)
+```
+
+- **Every 5 minutes, every slot** (`default` + `accounts/*`): under
+  `sync-creds`' lock it re-reads the slot; with more than 90 minutes left it
+  does nothing.
+- **Else it refreshes**, by running `claude auth status` on a private copy of
+  the pair (`<slot>/.keeper-work/`, marked expired so Claude Code refreshes it
+  with its own code — three requests, no model call), then renames the new pair
+  over the slot, mode 600. `creds-watch` in each container on that slot carries
+  it to `~/.claude` within a second, so a running CLI never reaches its own
+  5 minutes.
+- **A refused refresh** means another container refreshed first: the keeper
+  waits 10 s for that newer pair (in the slot, or in this container's
+  `~/.claude`) and takes it. With none, the slot is `needs-login`: one
+  notification, one `⚠` line, and the slot file left byte for byte. That token
+  is not tried again; signing in (`claude-account use <s>`, then `/login`)
+  clears it.
+- **One keeper per container**, all on the same lock: the first refreshes, the
+  others find a fresh slot. `claude-account use` takes that lock too.
+
+| | |
+|---|---|
+| started by | `post-start.d/57-creds-keeper.sh` — not with `CREDS_KEEPER=0`, without the volume, or in local Ollama mode |
+| log | `/tmp/creds-keeper.log`, one line per slot and pass; `✓` / `⚠` at column 0 for a refresh, a recovery, a failure |
+| state | `<slot>/keeper.json` — `fresh` · `due` · `refreshing` · `needs-login` · `no-login`, `expiresAt`, `signInEndsAt`, `lastRefresh {at, by}`, `lastError` |
+| settings | `CREDS_KEEPER_MARGIN_MIN` (90), `CREDS_KEEPER_TICK` (300 s) — the full list heads the program |
+| by hand | `creds-keeper --once --dry-run` prints what a pass would do and writes nothing |
+
+`signInEndsAt` is the end date Claude gives the refresh token itself. Past it
+no refresh works: the slot goes `needs-login` and wants a `/login`.
+
+The keeper is a single file with no tie to this image (`keeper/` in the
+repository, with its own README and installer): the image only places it in
+`/usr/local/bin` and starts it.
+
+A container on an image **without** `creds-watch` shares the volume safely but
+gains less: its running CLI still holds the old pair until its next `Stop`, and
+refreshes it alone if a turn lasts into the token's last 5 minutes.
 
 ## 1.9.x compatibility
 

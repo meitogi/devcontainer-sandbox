@@ -508,6 +508,9 @@ COPY bin/boot-summary       /usr/local/bin/boot-summary
 COPY bin/sync-creds         /usr/local/bin/sync-creds
 COPY bin/claude-account     /usr/local/bin/claude-account
 COPY bin/creds-watch        /usr/local/bin/creds-watch
+# creds-keeper is its own installable program (keeper/README.md) : the image
+# only places it and starts it from post-start.d/57.
+COPY keeper/creds-keeper    /usr/local/bin/creds-keeper
 COPY bin/devc-sweep         /usr/local/bin/devc-sweep
 COPY bin/agent-browser      /usr/local/bin/agent-browser
 COPY bin/sync-skills        /usr/local/bin/sync-skills
@@ -560,6 +563,7 @@ RUN chmod +x /usr/local/bin/devc-hook \
              /usr/local/bin/sync-creds \
              /usr/local/bin/claude-account \
              /usr/local/bin/creds-watch \
+             /usr/local/bin/creds-keeper \
              /usr/local/bin/devc-sweep \
              /usr/local/bin/agent-browser \
              /usr/local/bin/sync-skills \
@@ -574,6 +578,7 @@ RUN chmod +x /usr/local/bin/devc-hook \
                     /usr/local/bin/sync-creds \
                     /usr/local/bin/claude-account \
                     /usr/local/bin/creds-watch \
+                    /usr/local/bin/creds-keeper \
                     /usr/local/bin/devc-sweep \
                     /usr/local/bin/agent-browser \
                     /usr/local/bin/sync-skills \
@@ -590,6 +595,7 @@ RUN chmod +x /usr/local/bin/devc-hook \
     sh -n /usr/local/bin/sync-creds && \
     bash -n /usr/local/bin/claude-account && \
     bash -n /usr/local/bin/creds-watch && \
+    python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' /usr/local/bin/creds-keeper && \
     bash -n /usr/local/bin/devc-sweep && \
     bash -n /usr/local/bin/agent-browser && \
     bash -n /usr/local/bin/sync-skills && \

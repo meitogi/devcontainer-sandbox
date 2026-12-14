@@ -19,6 +19,7 @@
 #   use <name> [--yes]      flush the current token, then switch creds + identity ;
 #                           names the live claude sessions first, offers to kill the idle ones
 #   remove <name> [--yes]   delete accounts/<name> — never default, never the active one
+#   keeper                  what creds-keeper says of every slot (expiry, last refresh, state) — read only
 #
 # LOCAL_DIR / SHARED_DIR override the two volume roots (the tests use a tmp HOME).
 
@@ -41,6 +42,7 @@ usage: claude-account list
        claude-account path
        claude-account use <name> [--yes]
        claude-account remove <name> [--yes]
+       claude-account keeper
 EOF
   exit 2
 }
@@ -414,6 +416,16 @@ cmd_remove() {
   rm -rf "$dir" && echo "✓ Removed account '$NAME'."
 }
 
+# The keeper is its own program (it also runs outside this image) : this verb
+# only points it at the same two folders.
+cmd_keeper() {
+  local k="$(dirname "$0")/creds-keeper"
+  [ -x "$k" ] || k=$(command -v creds-keeper 2>/dev/null)
+  [ -n "$k" ] || die "creds-keeper is not installed — nothing refreshes the slots this container is not on"
+  CREDS_KEEPER_ROOT="$SHARED_DIR" CREDS_KEEPER_LOCAL="$LOCAL_DIR" \
+    CREDS_KEEPER_PIDFILE="${CREDS_KEEPER_PIDFILE:-/tmp/creds-keeper.pid}" "$k" status
+}
+
 sub="${1:-}"
 [ $# -gt 0 ] && shift
 case "$sub" in
@@ -422,5 +434,6 @@ case "$sub" in
   path)   [ $# -eq 0 ] || usage; cmd_path ;;
   use)    cmd_use "$@" ;;
   remove) cmd_remove "$@" ;;
+  keeper) [ $# -eq 0 ] || usage; cmd_keeper ;;
   *)      usage ;;
 esac
