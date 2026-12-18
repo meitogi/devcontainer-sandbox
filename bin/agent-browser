@@ -17,8 +17,9 @@
 #                                the request in a banner ; waits until they give it back (run it in the
 #                                background), the visual-loop lock held meanwhile (scripts get exit 10)
 #   agent-browser handback       headless again, on the page the window showed
-#   agent-browser env            CDP_HOST / CDP_PORT lines for the visual-loop scripts :
-#                                eval "$(agent-browser env)" && node /opt/devcontainer/base/skills/visual-loop/scripts/cdp.mjs …
+#   agent-browser env            CDP_HOST / CDP_PORT lines for a CDP client of your own (Playwright,
+#                                puppeteer…). The visual-loop scripts find the agent browser by themselves :
+#                                no eval before them (harmless since cdp.mjs reads it back as the agent browser).
 #   agent-browser route          one line for scripts : <host|sidecar> <state> <CDP host> <CDP port>
 #   agent-browser host-kit       the host kit as a tar stream (see the skill for the one-line recipe on the host)
 #   agent-browser sidecar-kit    the sidecar kit as a tar stream
@@ -234,7 +235,7 @@ cmd_up() {
 	case "$(side_state "$other")" in running*) put "$(side_dir "$other")" cmd "$(date +%s%N) down" ;; esac
 	send "$side" up "$url" || exit $?
 	set -- $(endpoint "$side")
-	echo "CDP endpoint : $1:$2 — eval \"\$(agent-browser env)\" before the visual-loop scripts"
+	echo "CDP endpoint : $1:$2 — the visual-loop scripts find it by themselves (agent-browser env : for another CDP client)"
 }
 
 cmd_env() {
