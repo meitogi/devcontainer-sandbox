@@ -12,6 +12,8 @@
 // `agent-browser route` and started with `agent-browser up` when it is off.
 // CDP_HOST / CDP_PORT set is the explicit route to another browser — a human's
 // debug Chromium on the HOST, reached through the `host:9222` direct-TCP allowance.
+// The same two variables pointing at the agent browser's own endpoint (what
+// `agent-browser env` exports) still mean the agent browser : see agentAt().
 //
 // USAGE (shorthand)  : `wtf claude live shot -- --url '<app-url>' --out .tmp/shots/app.png --login`
 //                      (a project wrapper — see the skill's Dogfood shorthand section)
@@ -422,6 +424,28 @@ function routeAgent() {
 }
 
 /**
+ * The agent browser's route when CDP_HOST / CDP_PORT name its own endpoint,
+ * else null (another browser). `eval "$(agent-browser env)"` exports exactly
+ * that endpoint : read as « another browser », the host agent browser lost its
+ * surface captures and every shot came back as its window's empty grey frame,
+ * reported ✓ (2026-12-18). Asked only when `agent-browser` exists ; any failure
+ * of it leaves the explicit route as it was.
+ * @param {string} host
+ * @param {number} port
+ * @returns {{side: string, state: string, host: string, port: number}|null}
+ */
+function agentAt(host, port) {
+	let route
+	try {
+		agentRoute ??= routeAgent()
+		route = agentRoute
+	} catch {
+		return null
+	}
+	return route.host === host && route.port === port ? route : null
+}
+
+/**
  * Turn the agent browser on when its route is not `running`, on `url` (an
  * allowed origin ; none = its default page). A no-op on the explicit route.
  * @param {{agent: object|null}} ep
@@ -466,7 +490,7 @@ async function resolveEndpoint() {
 		agent = agentRoute
 		host = agent.host
 		port = agent.port
-	}
+	} else agent = agentAt(host, port)
 	LOCK_FILE = resolve(LOCK_DIR, `.cdp-lock-${host}-${port}.json`)
 	if (isIP(host)) return { ip: host, port, httpBase: `http://${host}:${port}`, agent }
 	try {

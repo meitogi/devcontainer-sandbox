@@ -61,13 +61,25 @@ test('CDP_INSTANCE picks the agent browser instance', () => {
 	assert.equal(r.log.trim(), '-i b route')
 })
 
-test('CDP_HOST / CDP_PORT set : that browser, the agent browser never asked', () => {
+test('CDP_HOST / CDP_PORT set to another endpoint : that browser, not the agent browser', () => {
 	const r = resolveIn({ STUB_ROUTE: 'host running 127.0.0.1 19999', CDP_HOST: '127.0.0.1', CDP_PORT: '19222' })
 	assert.equal(r.status, 0, r.stderr)
 	const ep = JSON.parse(r.stdout)
 	assert.equal(ep.agent, null)
 	assert.match(ep.lock, /\/\.cdp-lock-127\.0\.0\.1-19222\.json$/)
-	assert.equal(r.log, '')
+	assert.equal(r.log.trim(), '-i a route')
+})
+
+test('CDP_HOST / CDP_PORT set to the agent browser\'s own endpoint (agent-browser env) : still the agent browser', () => {
+	const r = resolveIn({ STUB_ROUTE: 'host running 127.0.0.1 19999', CDP_HOST: '127.0.0.1', CDP_PORT: '19999' })
+	assert.equal(r.status, 0, r.stderr)
+	assert.deepEqual(JSON.parse(r.stdout).agent, { side: 'host', state: 'running', host: '127.0.0.1', port: 19999 })
+})
+
+test('CDP_HOST / CDP_PORT set and no agent browser answers (exit 3) : the explicit browser, no error', () => {
+	const r = resolveIn({ STUB_ROUTE: 'none', CDP_HOST: '127.0.0.1', CDP_PORT: '19222' })
+	assert.equal(r.status, 0, r.stderr)
+	assert.equal(JSON.parse(r.stdout).agent, null)
 })
 
 test('nothing answers (agent-browser exit 3) : shot exits 3, the hint names agent-browser status and host-agent.sh start', () => {
@@ -118,6 +130,7 @@ await capture(conn, 's', { out: '${join(TMP, 'surface.png')}' }); console.log(JS
 		[{ STUB_ROUTE: 'host running 127.0.0.1 19999' }, [true]],
 		[{ STUB_ROUTE: 'sidecar running 127.0.0.1 19323' }, [false]],
 		[{ CDP_HOST: '127.0.0.1', CDP_PORT: '9222' }, [false]],
+		[{ STUB_ROUTE: 'host running 127.0.0.1 19999', CDP_HOST: '127.0.0.1', CDP_PORT: '19999' }, [true]],
 	]) {
 		const r = surfaceIn(env)
 		assert.equal(r.status, 0, r.stderr)

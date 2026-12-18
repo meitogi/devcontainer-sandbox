@@ -40,7 +40,7 @@ agent-browser down | restart [--force] | stats | logs | hold <min>
 agent-browser handoff [url] [--say "<what to do>"]   # a real window for the user, until they give it back (below)
 agent-browser handback      # headless again, on the page the window showed
 agent-browser status        # which side answers, last state, firewall entry, kit hash
-agent-browser env           # export CDP_HOST=… CDP_PORT=…
+agent-browser env           # export CDP_HOST=… CDP_PORT=… — for a CDP client of your own ; never needed before cdp.mjs
 agent-browser route         # one line for scripts : <host|sidecar> <state> <CDP host> <CDP port>
 agent-browser -i b <verb>   # the same, on a second browser (instance b)
 ```
@@ -55,8 +55,13 @@ own browser-level door, so nothing else changes :
 node /opt/devcontainer/base/skills/visual-loop/scripts/cdp.mjs shot --url "$AGENT_BROWSER_URL" --out .tmp/shots/boot.png
 ```
 
-`CDP_HOST` / `CDP_PORT` set (`eval "$(agent-browser env)"` sets them too) win :
-that is how a script drives the human's browser on 9222 instead. The lock file
+`CDP_HOST` / `CDP_PORT` set to **another** endpoint win : that is how a
+script drives the human's browser on 9222 instead. Set to the agent browser's
+own endpoint (what `eval "$(agent-browser env)"` exports), they still mean the
+agent browser — cdp.mjs asks `agent-browser route` and keeps its side. Before
+2026-12-18 they did not : the host agent browser lost its compositor captures
+and every shot came back as a flat grey frame, reported ✓. **A capture is not
+proof until you have `Read` it** : an empty frame is a few KB of one colour. The lock file
 is keyed by the endpoint resolved, so the agent browser and the human's
 browser have independent locks (**exit 10** = another session holds *this*
 browser ; wait and re-run). **Exit 9** (tab not frontmost) does not happen
@@ -406,7 +411,7 @@ runs on the Mac, where `wtf` exists too) :
   cmd: agent-browser status
 - group: browser
   name: env
-  desc: 'eval "$(wtf browser env)" before the visual-loop scripts.'
+  desc: 'CDP_HOST / CDP_PORT for a CDP client of your own. The visual-loop scripts need nothing.'
   cmd: agent-browser env
 - group: browser
   name: host
