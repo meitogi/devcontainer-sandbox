@@ -28,7 +28,7 @@ ko()   { FAIL=$((FAIL+1)); printf '  ✘ %s\n' "$1" >&2; }
 check(){ if eval "$2"; then ok "$1"; else ko "$1"; fi }
 
 echo "== top-level layout =="
-EXPECTED_TOP=".dockerignore .github .gitignore CLAUDE.md Dockerfile EXTENDING.md LICENSE NEXT-UPDATE.md README.md RELEASING.md TESTING.md assets bin cc-versions.json docs keeper package.json stacks test"
+EXPECTED_TOP=".dockerignore .github .gitignore AGENTS.md CLAUDE.md Dockerfile EXTENDING.md LICENSE NEXT-UPDATE.md README.md RELEASING.md TESTING.md assets bin cc-versions.json docs keeper package.json stacks test"
 # .claude/ and .worktrees/ are local tooling — worktree-guard puts worktrees
 # under .claude/worktrees/ — and the Dockerfile COPYs named paths only, so they
 # never reach the image. Any other stray entry still fails.
