@@ -1,17 +1,5 @@
 ---
-description: |
-  The visual fidelity loop — read real values from Figma and from the running
-  app instead of eyeballing a PNG. Covers the baked script set at
-  /opt/devcontainer/base/skills/visual-loop/scripts/, the 1:1 mockup-matching
-  procedure, and the Figma 429 manual failover. Read this BEFORE any pixel work,
-  and before driving a browser — the agent's own by default, the human's on
-  request.
-
-  Auto-trigger : "match the mockup", "1:1 with Figma", "pixel perfect",
-  "reproduce this design", "screenshot the app", "compare against the mockup",
-  "drive the browser", "figma returns 429", "the capture looks cropped",
-  "measure this render", "read the computed styles", "the tab is not frontmost",
-  "contact sheet of the breakpoints".
+description: 'Read real values from Figma and the running app instead of eyeballing a PNG : 1:1 mockup matching, computed styles, captures, Figma 429 failover. Read BEFORE any pixel work or driving a browser. Triggers : "match the mockup", "1:1 with Figma", "pixel perfect", "screenshot the app", "drive the browser", "figma returns 429", "measure this render", "contact sheet of the breakpoints".'
 argument-hint: "[figma node id | url | component name]"
 ---
 
@@ -122,6 +110,12 @@ also clears cookies browser-wide and writes to the dev database.
 | `sweep.mjs` | the three presets as one contact sheet, plus per-preset overflow of `--scroll <css>`, **both axes** |
 | `e2e.mjs` | a suite of stateful scenarios over one held socket — `--suite plans/<plan>/suites/<name>.mjs`, `--only ID` to chase one. Holds the browser for 1-20 min. The suite supplies `meta.bridge` and, for a precondition, `meta.health` : without them `ctx.query` refuses rather than guessing a table. With `meta.player` it plays the page — keys, pads, video, fps, proofs ([below](#playing-a-page--the-player-harness)) |
 | `front.mjs` | the human's browser only : bring the app tab to the front of its window. The ONE command here that takes the front — a pre-run step, never automatic |
+
+**A ✓ is not a capture until you Read it.** `cdp.mjs shot` prints ✓ and a size
+even for an empty frame. `Read` every capture before reporting it or putting
+it on a page ; a tiny one-colour PNG (flat grey, ~7–9 KB) is a failed capture —
+diagnose it (CDP_* env, `agent-browser route`, surface) instead of falling back
+to a text dump. Run cdp.mjs with `CDP_HOST` / `CDP_PORT` unset.
 
 Three rules for the live half :
 

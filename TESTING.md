@@ -63,6 +63,8 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`session-hibernate`](#session-hibernate) | container | 32 | does an idle session sleep and wake as the same session, and never while it is working? |
 | [`ll-router`](#ll-router) | container | 99 | can one session use Claude and Ollama models without the subscription token ever reaching Ollama, and does a dead router never silently strand cloud sessions? |
 | [`worktree-guard`](#worktree-guard) | container | 5 | does every `git worktree add` land under `.claude/worktrees/`? |
+| [`claude-general`](#claude-general) | container | 10 | does the shared general level plug in, follow its rw / ro / off switch and seed from the project's stage, without ever stopping a boot? |
+| [`scope-guard`](#scope-guard) | container | 8 | is a write to the general level refused when it names a project, a path or data, and does the monthly sort propose without touching anything? |
 | [`notify-cli`](#notify-cli) | container | 19 | does `notify send` append exactly the contract's `send` line, and refuse everything else? |
 | [`agent-browser`](#agent-browser) | container | 125 | can the agent get a browser of its own — or two at once — reach only what the project allows, look the same headless, and hand it to the user? |
 | [`host-agent-windows`](#host-agent-windows) | Windows (pure part: any pwsh) | 26 | does the Windows host agent install, stop and clean up after itself the way the Mac's does? |
@@ -78,7 +80,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`port-gate strict`](#port-gate-strict) | host | 24 | …and the same, with mitmproxy in the path? |
 | [`extend`](#extend) | host | 34 | and if someone builds from ours? |
 
-The twenty rows above make up the total of **1042**, and nothing else counts
+The twenty rows above make up the total of **1060**, and nothing else counts
 toward it: that is the definition of "one complete pass". The figures count
 *documented* claims — the rows of the tables below — not the lines a run
 prints: a table row covering "one assertion per shipped binary" is one claim
@@ -742,7 +744,7 @@ tests `assets/opt/skills/` now — the bytes the Dockerfile copies.
 | Assertion | What it guarantees | Mechanism |
 |---|---|---|
 | both hooks parse, and both `hooks.json` are valid JSON | A hook that throws is a hook that silently stops proposing. | `node --check`, `jq -e .`. |
-| the `SessionStart` matcher is `startup` and the `UserPromptSubmit` matcher is empty | The two events fire where they are meant to; a matcher typo disables a hook without any error. | `jq -r` on each manifest. |
+| the `UserPromptSubmit` matcher is empty, and `rollout-debt` is not wired in prepare-plan's `hooks.json` | session-gap fires on every prompt; a matcher typo disables it without any error. rollout-debt cost ≈ 900 tokens at every session start and sync-skills puts a removed entry back at each boot, so the image ships it unwired (run by hand). | `jq` on each manifest. |
 | every command in `hooks.json` names a script the skill actually ships | `sync-skills.sh` dedups by exact command string and never removes an entry, so a renamed script leaves a dead command running on every session start. The command names the *runtime* path (`/workspace/.devcontainer/skills/…`), which exists only in a container that has a project — checked literally the assertion passes or fails on where the suite runs, and inside a devcontainer it passes **by accident**, a false green on precisely the drift it exists to catch. So it maps the command to the shipping directory and checks there. | `jq` the commands, map `*/skills/<name>/*` to its `assets/opt/skills/<name>/`, then existence. |
 | a gap is measured back past the current submission burst | The incoming prompt is already in the transcript ~35 ms before the hook runs, measured — so a naive "time since the last event" reads zero on every live prompt and the signal never fires at all. | Fixtures carrying a three-event burst at `now`, plus one old event. |
 | a fresh session, a missing transcript and no stdin are all silent, exiting 0 | A hook that errors or chatters on a normal session gets disabled by the human, and then none of this matters. | Empty, absent and stdin-less invocations. |
@@ -869,6 +871,55 @@ a throwaway repository — never through `settings.json`, for the same reason as
 | any other target is refused, and the reason names `<root>/.claude/worktrees/<name>` | The deny is what the session acts on; a refusal that does not say where to go instead produces a retry, not a fix. `..` escapes, a `-b` value, a chained command and an env prefix are all seen through. | `permissionDecision: "deny"` plus the allowed path in the reason. |
 | a target that cannot be resolved statically is refused | `$VAR`, `$(…)` and backticks would otherwise be an open door; the remedy — spell the path — is one edit. | Variable and command-substitution targets. |
 | everything that is not a `git worktree add` in a repository passes untouched | The hook runs before every Bash call: `list`, `remove`, an `echo` of the words, a non-repository and a non-Bash tool are all silent, exit 0. | Allow cases, empty stdout. |
+
+---
+
+## `claude-general` — the general level and the auto-memory volume {#claude-general}
+
+**10 assertions · container · [`test/claude-general.test.sh`](test/claude-general.test.sh)**
+
+`bin/claude-general` plugs a volume shared by every devcontainer of a host
+(`/opt/claude-general`) into Claude Code's user level; `bin/claude-memory`
+points each repository's `autoMemoryDirectory` into `/opt/claude-memory`.
+Everything runs on throwaway trees (a fake volume, `~/.claude`, workspace);
+`CLAUDE_GENERAL_MOUNTED` / `CLAUDE_MEMORY_MOUNTED` stand for the mount.
+
+| Assertion | What it guarantees | Mechanism |
+|---|---|---|
+| rw : seed, link, commit | A new volume gets the image skeleton and the project's stage; `~/.claude/CLAUDE.md` imports both files, `rules/general` and each skill are links, the volume is a repository, the volume is in `additionalDirectories`. | A boot on an empty volume, every piece read back. |
+| a volume Docker pre-filled with the skeleton : the staged content wins | Docker copies the skeleton (CLAUDE.md included) into a volume it creates, so « seeded » cannot be read from CLAUDE.md: without a repository the stage goes in first and wins, the skeleton fills the rest, and once the repository exists the stage is never copied again. | The skeleton copied in by hand, then two boots. |
+| idempotent, and never over the user's own | One block however many boots; the user's own lines and a personal skill of the same name survive, and the shadowing is said; an edit becomes a commit; a skill gone from the volume loses its link. | A second and third boot. |
+| off : unplugged on a Reopen | The block, the rules link and the right to write go; personal files stay; no warning. | `CLAUDE_GENERAL=off`, boot. |
+| ro : linked, never written | Unset reads as ro; the user's settings are untouched; nothing is committed; a mount that disagrees with the switch is named with its repair. | A read-only volume, then each mismatch. |
+| missing pieces warn, the boot goes on | No volume, an empty read-only one, an unknown value: exit 0 and one line saying what to do; nothing written in the image directory. | `CLAUDE_GENERAL_MOUNTED=0`, `chmod a-w`, `maybe`. |
+| scope guard : a writing project syncs its names | `--sync-names` runs before the commit in rw only; a failing guard is a warning; no guard, no word. | A fake guard writing a file in the volume. |
+| mirror and restore | Each commit reaches the mirror's working tree; a restore into a fresh skeleton archives what was there first, then fast-forwards later. | Two volumes and one mirror. |
+| mode : the switch by command | `mode` shows the switch and the real mount; `mode rw|ro|off` writes the switch in place plus the two mount variables (the private stand-in volume for off, withdrawn after), refuses an unknown value, says the mount follows only at the next Rebuild Container, and names a literal mode in the compose file. | A `.env` with comments and duplicates, a compose file with `:ro`. |
+| claude-memory, and the launchers | The root and every repository with memories get `autoMemoryDirectory` (other keys kept), memories are copied and the original kept, a second boot never copies over, a tracked settings file is refused; 77 and 78 are `@required false` and exit 0 without the command. | Slugged `~/.claude/projects/*/memory`, `git status`. |
+
+---
+
+## `scope-guard` — no project in the general level {#scope-guard}
+
+**8 assertions · container · [`test/scope-guard.test.sh`](test/scope-guard.test.sh)**
+
+The `scope-guard` skill ships two hooks: `scope-guard.mjs` on `PreToolUse`
+(Write, Edit, MultiEdit, NotebookEdit, Bash) and `memory-sort.mjs --due` on
+`SessionStart`. The hook is spawned as Claude Code does, a payload on stdin,
+on a fixture volume and workspace under the tmp dir
+([`test/scope-guard/hook.test.mjs`](test/scope-guard/hook.test.mjs)); the sort runs on a fixture memory
+([`test/scope-guard/sort.test.mjs`](test/scope-guard/sort.test.mjs)).
+
+| Assertion | What it guarantees | Mechanism |
+|---|---|---|
+| a labelled, clean write passes; a write without `scope: general` is refused | Every file of the volume says it is meant to be general; the label costs no token (front-matter, or an HTML comment). | Write payloads per file kind. |
+| a project name, a workspace path or data is refused, an allowed word passes | Folders of the workspace and the hashed names file (cores, accounts) are names; `/workspace`, `apps/<real>`, e-mails, tokens, IPs, private hosts and macOS homes are refused with the line; placeholders and the allow list pass. | One payload per kind. |
+| an Edit is checked on the whole file after it, through symlinks | Removing the label, or a second edit of a MultiEdit adding a path, is seen; a write through `~/.claude/skills/<link>` is checked; a write outside the volume is not. | Edit / MultiEdit / Write payloads. |
+| a read-only or absent volume denies with « propose it in text » | Nothing is retried in a ro core; the text reaches the user instead. | A `chmod 555` volume. |
+| Bash : reads pass, a heredoc is checked, other writes are denied | `cat`, `ls`, `git log` pass; `cat > f <<EOF` is checked like a Write; `cp`, `sed -i`, `>` into the volume are refused with « use Write / Edit »; unrelated commands pass. | Bash payloads. |
+| `--sync-names` stores sha256 only, and a core without apps knows them | The volume holds no name in clear; a core with no `apps/` refuses a name another core synced. | The names file read back, a second workspace. |
+| the sort proposes each kind once and touches nothing | merge, covered, strip, move, stale, index, link; one card, `default: wait`, one rec, a table; the memory byte-identical after. | `--print` on the fixture. |
+| `--due` writes once a month, where `MEMORY_SORT_DIR` says, silent elsewhere | The first run writes the card and one line of context; a second within 30 days, or a core without the plans folder, says nothing; the env var moves the card and its URL. | Four `--due` runs. |
 
 ---
 

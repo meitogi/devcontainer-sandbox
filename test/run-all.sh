@@ -199,6 +199,17 @@ run "agent-browser (channel, routing, supervisors, proxy policy)" "$HAS_GNU" \
 run "worktree-guard (git worktree add location)" 1 "" \
     bash test/worktree-guard.test.sh
 
+# The two memory volumes: seed, links, the rw/ro/off switch, mirror, restore,
+# per-repository autoMemoryDirectory. Throwaway trees, git and python3 only.
+run "claude-general (general level + auto-memory volume: seed, link, switch, restore)" "$HAS_GNU" \
+    "needs GNU coreutils + bash 4 -> run it in the container" \
+    bash test/claude-general.test.sh
+
+# The general level's write guard and its monthly sort, spawned as Claude
+# Code does on throwaway trees. node only.
+run "scope-guard (general-level write guard + monthly memory sort)" 1 "" \
+    bash test/scope-guard.test.sh
+
 # `notify send`, the real binary on a throwaway queue directory.
 run "notify-cli (notify send: exact queue line, refusals)" 1 "" \
     bash test/notify-cli.test.sh

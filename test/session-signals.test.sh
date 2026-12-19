@@ -164,8 +164,11 @@ test_static_contract() {
   assert_true node --check "$AVAIL" -- "model-availability.js parses"
   assert_true _jq_ok . "$DEBT_DIR/hooks.json" -- "prepare-plan hooks.json is valid JSON"
   assert_true _jq_ok . "$GAP_DIR/hooks.json" -- "session-gap hooks.json is valid JSON"
-  assert_eq "startup" "$(jq -r '.SessionStart[0].matcher' "$DEBT_DIR/hooks.json")" \
-    "SessionStart matcher is 'startup'"
+  # rollout-debt ships unwired: its signal cost ~900 tokens at every session
+  # start, and sync-skills would put a removed entry back at every boot. It
+  # runs by hand (node …/rollout-debt.js) or from a project's own hooks.json.
+  assert_eq "0" "$(jq '[.[][].hooks[].command | select(test("rollout-debt"))] | length' "$DEBT_DIR/hooks.json")" \
+    "rollout-debt is not wired in prepare-plan hooks.json"
   assert_eq "" "$(jq -r '.UserPromptSubmit[0].matcher' "$GAP_DIR/hooks.json")" \
     "UserPromptSubmit matcher is empty"
 
@@ -401,7 +404,7 @@ test_gap_above_threshold() {
   _run_gap "$TMP/out.json" "$TMP/t.jsonl"
   _assert_signal "$TMP/out.json" "UserPromptSubmit" "4h gap"
   assert_match "$TMP/out.json" '4h' "names the gap duration"
-  assert_contains "$TMP/out.json" "Do not end or clear the session yourself" "propose, never act"
+  assert_contains "$TMP/out.json" "Never end it yourself" "propose, never act"
 }
 
 # The burst must be excluded from the reference point, not from `now` : the

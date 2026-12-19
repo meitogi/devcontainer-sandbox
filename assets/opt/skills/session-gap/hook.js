@@ -155,15 +155,8 @@ function humanize(ms) {
 
 function buildMessage(gapMs) {
 	return (
-		`session-gap signal: the last activity in this session was ` +
-		`${humanize(gapMs)} ago. A resumed session pays for a cold prompt ` +
-		`cache and re-reads its own history, so continuing here typically ` +
-		`costs about twice what restating the task in a fresh session would. ` +
-		`Answer the user's prompt first. If the remaining work turns out to ` +
-		`be self-contained, then — and only then — propose moving it to a ` +
-		`fresh session and offer to write the handoff prompt. Do not end or ` +
-		`clear the session yourself. If the user prefers to continue here, ` +
-		`drop the topic and don't re-raise it.`
+		`session-gap : ${humanize(gapMs)} idle, cache cold. Answer first ; if the ` +
+		`rest is self-contained, offer a fresh session + handoff prompt. Never end it yourself.`
 	)
 }
 

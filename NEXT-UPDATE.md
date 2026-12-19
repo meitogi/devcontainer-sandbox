@@ -30,6 +30,47 @@ Paths that do NOT require a bump, per `RELEASING.md` step 2: docs (`*.md`),
 Everything up to the `v1.17.5` tag shipped in 1.17.5; its annotation lists
 what that release carried. Since then:
 
+- **General level and auto-memory volumes (inert without their mounts)** —
+  `bin/claude-general` + `post-start.d/77-claude-general.sh`,
+  `bin/claude-memory` + `post-start.d/78-claude-memory.sh`, the hooks-only
+  skill `claude-general` (a `SessionEnd` commit), the skeleton
+  `assets/opt/claude-general/`, and two mount points owned by `node`
+  (`/opt/claude-general`, `/opt/claude-memory`). With
+  `claude-general:/opt/claude-general` mounted, one volume shared by every
+  devcontainer of a host is plugged into Claude Code's user level (imports in
+  `~/.claude/CLAUDE.md`, `~/.claude/rules/general`, one link per skill),
+  following `CLAUDE_GENERAL=rw|ro|off` in `.env` (unset = `ro`). With
+  `claude-memory:/opt/claude-memory` mounted, each repository's auto memory
+  moves there through `autoMemoryDirectory` (copied, the original kept).
+  Both volumes are git repositories committed at `SessionEnd`. A project
+  without the mounts sees two log lines and no change. How-to :
+  `docs/how-to/share-the-general-level.md`. Needs
+  `@meitogi/devcontainer-cli` ≥ 0.17.0 for the mount to follow the switch
+  — or `claude-general mode rw|ro|off` (`wtf general mode`), which writes the
+  switch and the two mount variables itself and says that the mount changes
+  only at the next Rebuild Container. A volume Docker pre-filled with the
+  skeleton is seeded from the project's `.devcontainer/claude-general/` at its
+  first `rw` boot (no repository yet = never seeded ; the staged files win).
+- **scope-guard (new hooks-only skill)** — `assets/opt/skills/scope-guard/`.
+  A `PreToolUse` hook on Write / Edit / MultiEdit / NotebookEdit / Bash
+  refuses a write to `/opt/claude-general` that lacks the `scope: general`
+  label or names a project, a workspace path, an e-mail, a token, an IP or a
+  private host (names known as sha256 in the volume, fed by `--sync-names` at
+  each `rw` boot). A `SessionStart` hook, `memory-sort.mjs --due`, proposes a
+  monthly sort of the general memory as one card in `MEMORY_SORT_DIR`
+  (default `/workspace/plans/memory-sort/questions`), silent where that
+  folder's parent does not exist. Suite : `test/scope-guard.test.sh`.
+- **Shorter skill descriptions and signals** — the listed `description:` of
+  prepare-plan, agent-browser, diagram, visual-loop, watch-log and
+  prepare-stack shortened (e.g. agent-browser 944 → 448 chars) ; the
+  `model-availability` context (~225 → ~95 chars) and the session-gap message
+  (544 → ~150 chars) say the same in fewer words. `rollout-debt.js` is no
+  longer wired in prepare-plan's `hooks.json` (≈ 900 tokens at every session
+  start) : it still ships, to run by hand. An existing `settings.json` keeps
+  its entry until removed (sync-skills never removes).
+- **agent-browser / visual-loop guidance** — « stopped » is not « absent »
+  (wake it with `agent-browser up`), never steal the user's focus, check
+  `status` before `up` ; a ✓ capture is not proof until it is Read.
 - **Model router (opt-in)** — `bin/ll-router` + `post-start.d/87-ll-router.sh`.
   With `LL_ROUTER=1` in `.devcontainer/.env`, one Claude Code session can use
   Claude models (to Anthropic, untouched) and Ollama models (auth headers

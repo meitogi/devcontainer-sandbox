@@ -1,0 +1,13 @@
+{
+  "SessionEnd": [
+    {
+      "matcher": "",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "sh /workspace/.devcontainer/skills/claude-general/commit.sh"
+        }
+      ]
+    }
+  ]
+}
