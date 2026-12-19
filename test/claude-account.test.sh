@@ -187,8 +187,15 @@ if git -C "$REPO" show v1.9.4:bin/sync-creds > "$TMP/sync-creds-194" 2>/dev/null
   sync-creds
   eq "a default container here picks that refresh up" "$(jget "$L/.credentials.json" claudeAiOauth.accessToken)" "tok-default-2"
   eq "the perso slot never saw it" "$(jget "$S/accounts/perso/.credentials.json" claudeAiOauth.accessToken)" "tok-perso-2"
+  DEFAULT_TOK=tok-default-2
+elif ! git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+  # A check against history, not content: a tree with no git (image replay,
+  # a worktree seen from the Mac) has no tags to check against.
+  echo "  – 1.9.4 sync-creds on this layout (skipped: $REPO is not a git checkout)"
+  DEFAULT_TOK=tok-default-1
 else
   ko "git show v1.9.4:bin/sync-creds" "tag missing" "the v1.9.4 tag (git fetch --tags)"
+  DEFAULT_TOK=tok-default-1
 fi
 
 echo "== status --short wording =="
@@ -291,7 +298,8 @@ eq "  …local creds unchanged" "$(sha256sum "$L/.credentials.json" | cut -d' ' 
 
 echo "== guard: --yes switches without killing =="
 eq "use --yes goes through" "$(rc "$CA" use default --yes)" "0"
-eq "  …and switched" "$(jget "$L/.credentials.json" claudeAiOauth.accessToken)" "tok-default-2"
+# default's root token: tok-default-2 once the 1.9.4 block refreshed it
+eq "  …and switched" "$(jget "$L/.credentials.json" claudeAiOauth.accessToken)" "$DEFAULT_TOK"
 eq "  …BUSY still alive" "$(kill -0 "$BUSY" 2>/dev/null; echo $?)" "0"
 
 echo

@@ -689,7 +689,7 @@ runs on a fake HOME in a tmp dir; the real shared volume is never touched.
 | `list` marks the active account and shows emails | What the user reads to choose an account is true. | Exact `list` output, including an empty `work` slot as `(not signed in)`. |
 | the 60 hook keeps identities apart on a non-default account | Settings still sync both ways, but the root keeps default's identity and the local file keeps the active account's — including on a restore. | Hook run local→root, root→local and with local missing; `numStartups` crosses, `oauthAccount`/`userID` do not. |
 | the 60 hook on default is today's whole-file copy | Nothing changes for the account every container used before. | `cmp` local and root after the hook. |
-| v1.9.4 sync-creds still works on this layout | **The hard compatibility requirement**: a container on the old image keeps reading and refreshing `default` while `accounts/` exists beside it. | `git show v1.9.4:bin/sync-creds` run with `sh`: restores `tok-default-1`, pushes `tok-default-2` to the root, `accounts/` tree hash unchanged; the perso slot never sees it. A missing tag is a failure, not a skip. |
+| v1.9.4 sync-creds still works on this layout | **The hard compatibility requirement**: a container on the old image keeps reading and refreshing `default` while `accounts/` exists beside it. | `git show v1.9.4:bin/sync-creds` run with `sh`: restores `tok-default-1`, pushes `tok-default-2` to the root, `accounts/` tree hash unchanged; the perso slot never sees it. In a git checkout a missing tag is a failure, not a skip; a tree that is not a git checkout (the image replay, a worktree seen from the Mac) prints `– 1.9.4 sync-creds on this layout (skipped: <repo> is not a git checkout)`. |
 | `status --short` wording | The live terminal line says exactly which account and how long its token lasts. | Exact text for signed in, not signed in, expired, and today's time-only format (`TZ=UTC`). |
 | a corrupt `.claude.json` stops the switch and the 60 hook | A switch never moves the creds while leaving the identity behind, and the boot hook never spreads a corrupt file nor fails the boot. | `{not json` locally: `use` exits 1 with `.active-account` and creds unchanged ; the hook exits 0, prints `sync skipped` and no ✓, root sha256 unchanged. |
 | a tampered `.active-account` resolves to default | The account name cannot steer a path out of the volume. | `../../etc` in the file; `path` = the root. |
@@ -1005,7 +1005,8 @@ on a fixture volume and workspace under the tmp dir
 [`test/select-suites.sh`](test/select-suites.sh) reads
 [`test/suites.map`](test/suites.map) and turns a list of files into the suites
 `run-all.sh --changed` runs. It is driven with `--files`, then with
-`--changed` on a throwaway git copy of the tree. Its own suite line is
+`--changed` on a throwaway git copy of the tree, copied from the filesystem
+(the tree under test may have no usable `.git`). Its own suite line is
 `declared-only`: the paths this file names are fixtures, not what it tests.
 
 | Assertion | What it guarantees | Mechanism |

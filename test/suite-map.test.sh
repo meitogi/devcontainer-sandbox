@@ -66,10 +66,10 @@ OUT=$(SUITES_MAP="$TMP/bad.map" bash "$SEL" --files bin/x 2>&1); RC=$?
 echo "== --changed: committed, uncommitted and untracked =="
 R="$TMP/repo"
 mkdir -p "$R"
-git -C "$REPO" ls-files -z | (cd "$REPO" && tar --null -T - -cf -) | tar -xf - -C "$R"
-# The tests read the map and scripts of the tree under test, not this copy's
-# HEAD: copy the working versions over what ls-files listed.
-cp "$SEL" "$REPO/test/suites.map" "$REPO/test/suite-map.test.sh" "$R/test/"
+# From the filesystem, not from git: the tree under test may have no usable
+# .git (a worktree seen from the Mac names a container path; the image replay
+# has none at all).
+tar -C "$REPO" --exclude=.git --exclude=test/results --exclude=.claude/worktrees -cf - . | tar -xf - -C "$R"
 g() { git -C "$R" -c user.email=t@t -c user.name=t "$@"; }
 git init -q "$R" && g add -A && g commit -qm base
 echo '# touched' >> "$R/bin/notify"; g commit -qam 'touch notify'
