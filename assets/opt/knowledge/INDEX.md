@@ -325,15 +325,15 @@ Sanity check at end: grep for `{{placeholder}}` / `<feature_name>` survivors —
 
 ## Volumes & filesystem layout
 
-Four named volumes, and two optional ones, are declared in `.devcontainer/docker-compose.yml`:
+Four named volumes, and two opt-in ones, are declared in `.devcontainer/docker-compose.yml`:
 
 | Volume | Mount point | Scope | Purpose |
 |---|---|---|---|
 | `claude-config-<project>` | `/home/node/.claude` | per-project | Claude CLI settings, session history, skills, plans, `.claude.json` |
 | `claude-creds-<shared>` (external) | `/home/node/.claude-creds` | **cross-project** | Shared `.credentials.json` + `.claude.json` template |
 | `bash-history-<project>` | `/commandhistory` | per-project | Persistent shell history |
-| `claude-general` (optional) | `/opt/claude-general` (`rw`, or `ro`) | **cross-project** | The general level: `CLAUDE.md`, `rules/`, `skills/`, `memory/`, a git repository — plugged into `~/.claude` by `claude-general boot` (post-start 77), switch `CLAUDE_GENERAL=rw\|ro\|off` |
-| `claude-memory-<project>` (optional) | `/opt/claude-memory` | per-project | Auto memory, one directory per repository of the workspace (`autoMemoryDirectory`, set by `claude-memory boot`, post-start 78), a git repository |
+| `claude-general` (opt-in) | `/opt/claude-general` (`rw`, or `ro`) | **cross-project** | The general level: `CLAUDE.md`, `rules/`, `skills/`, `memory/`, a git repository — plugged into `~/.claude` by `claude-general boot` (post-start 77), switch `CLAUDE_GENERAL=classic\|ro\|rw`. Unset = `classic` (`off` is an alias): nothing plugged, no volume created (an empty tmpfs stands in), the scope-guard and claude-general hooks not merged — as before 1.18 |
+| `claude-memory-<project>` (opt-in) | `/opt/claude-memory` | per-project | Auto memory, one directory per repository of the workspace (`autoMemoryDirectory`, set by `claude-memory boot`, post-start 78, only with `CLAUDE_GENERAL=ro\|rw` ; classic removes its key again), a git repository |
 | `gh-secrets-<project>` (external) | `/mnt/gh-secrets` (read-only) | per-project | GitHub App private key + config for gh-secure |
 
 **Why the split:** `claude-creds` is declared `external: true` with `CLAUDE_CREDS_VOLUME` (defaulting to `claude-creds-<project>` but typically overridden to `claude-creds-shared`) so several devcontainers of different projects can share the same OAuth login. Everything else stays per-project for clean isolation.

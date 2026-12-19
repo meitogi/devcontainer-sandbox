@@ -182,7 +182,7 @@ token at its own `Stop`, at terminal open and at boot.
 
 | | |
 |---|---|
-| started by | `post-start.d/57-creds-keeper.sh` — not with `CREDS_KEEPER=0`, without the volume, or in local Ollama mode |
+| started by | `post-start.d/57-creds-keeper.sh`, opt-in : only with `CREDS_KEEPER=1` in `.env` ; never without the volume or in local Ollama mode |
 | log | `/tmp/creds-keeper.log`, one line per slot and pass; `✓` / `⚠` at column 0 for a refresh, a recovery, a failure |
 | state | `<slot>/keeper.json` — `fresh` · `due` · `refreshing` · `needs-login` · `no-login`, `expiresAt`, `signInEndsAt`, `lastRefresh {at, by}`, `lastError` |
 | settings | `CREDS_KEEPER_MARGIN_MIN` (90), `CREDS_KEEPER_TICK` (300 s) — the full list heads the program |

@@ -2,7 +2,7 @@
 # @name creds-keeper
 # @phase post-start
 # @required false
-# @description Start the creds-keeper daemon (detached, one per container) so every account slot on the shared creds volume is refreshed well before its token ends, once for all containers. Skipped when CREDS_KEEPER=0, when the shared creds volume is absent, and in local Ollama mode. Log: /tmp/creds-keeper.log.
+# @description Start the creds-keeper daemon (detached, one per container) so every account slot on the shared creds volume is refreshed well before its token ends, once for all containers. Opt-in: runs only with CREDS_KEEPER=1 (in the environment or .devcontainer/.env), and is skipped when the shared creds volume is absent and in local Ollama mode. Log: /tmp/creds-keeper.log.
 
 set -eE
 
@@ -11,8 +11,11 @@ ENV_FILE="${DEVC_ENV_FILE:-/workspace/.devcontainer/.env}"
 export CREDS_KEEPER_PIDFILE="${CREDS_KEEPER_PIDFILE:-/tmp/creds-keeper.pid}"
 export CREDS_KEEPER_LOG="${CREDS_KEEPER_LOG:-/tmp/creds-keeper.log}"
 
-if [ "${CREDS_KEEPER:-1}" = 0 ]; then
-  echo "creds-keeper skipped (CREDS_KEEPER=0)"; exit 0
+# Opt-in, so a project that says nothing starts no daemon (as before 1.18).
+# Read from the environment, else from the file, so a Reopen is enough.
+KEEP="${CREDS_KEEPER:-$(sed -n 's/^CREDS_KEEPER=//p' "$ENV_FILE" 2>/dev/null | tail -n 1 | tr -d "\"' \t\r")}"
+if [ "$KEEP" != 1 ]; then
+  echo "creds-keeper off (opt-in: CREDS_KEEPER=1 in .devcontainer/.env)"; exit 0
 fi
 if [ ! -d "$SHARED_DIR" ]; then
   echo "creds-keeper skipped (no shared creds volume at $SHARED_DIR)"; exit 0

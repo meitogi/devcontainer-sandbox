@@ -69,6 +69,17 @@ else
   echo "⚠ $DEVC_CONF_LIB missing — disabled.txt left unread, every skill will install" >&2
 fi
 
+# The general level's two skills (the volumes' SessionEnd commit, the scope
+# guard and its monthly sort) belong to a project that opted in with
+# CLAUDE_GENERAL=ro or rw in .devcontainer/.env. Anywhere else — classic, the
+# default — they count as disabled: nothing of theirs is merged into
+# settings.json, and what an earlier ro / rw boot merged is pruned.
+ENV_FILE="${DEVC_ENV_FILE:-/workspace/.devcontainer/.env}"
+case "$(sed -n 's/^CLAUDE_GENERAL=//p' "$ENV_FILE" 2>/dev/null | tail -n 1 | tr -d "\"' \t\r")" in
+  ro|rw) ;;
+  *) DISABLED="$DISABLED"$'\n'"claude-general"$'\n'"scope-guard" ;;
+esac
+
 # The first path component under the skills dir — that is the skill.
 skill_of() {  # skill_of <file> <skills-dir>
   local rel="${1#"$2"/}"

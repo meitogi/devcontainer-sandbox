@@ -1,6 +1,6 @@
 # Image test catalogue
 
-**1263 assertions**, each documented twice: what it protects, in plain
+**1266 assertions**, each documented twice: what it protects, in plain
 language and with no prerequisites — then the mechanism, for whoever touches
 the code.
 
@@ -99,7 +99,7 @@ section here.
 | [`session-hibernate`](#session-hibernate) | container | 32 | does an idle session sleep and wake as the same session, and never while it is working? |
 | [`ll-router`](#ll-router) | container | 99 | can one session use Claude and Ollama models without the subscription token ever reaching Ollama, and does a dead router never silently strand cloud sessions? |
 | [`worktree-guard`](#worktree-guard) | container | 5 | does every `git worktree add` land under `.claude/worktrees/`? |
-| [`claude-general`](#claude-general) | container | 10 | does the shared general level plug in, follow its rw / ro / off switch and seed from the project's stage, without ever stopping a boot? |
+| [`claude-general`](#claude-general) | container | 13 | does the shared general level stay out of a project that did not opt in, plug in and follow its classic / ro / rw switch, and seed from the project's stage, without ever stopping a boot? |
 | [`scope-guard`](#scope-guard) | container | 8 | is a write to the general level refused when it names a project, a path or data, and does the monthly sort propose without touching anything? |
 | [`suite-map`](#suite-map) | container | 18 | does `--changed` pick the suites a file concerns, say when none does, and can a suite be left out of the map? |
 | [`notify-cli`](#notify-cli) | container | 19 | does `notify send` append exactly the contract's `send` line, and refuse everything else? |
@@ -117,7 +117,7 @@ section here.
 | [`port-gate strict`](#port-gate-strict) | host | 24 | …and the same, with mitmproxy in the path? |
 | [`extend`](#extend) | host | 34 | and if someone builds from ours? |
 
-The rows above, `host-agent-windows` aside, make up the total of **1263**, and nothing else counts
+The rows above, `host-agent-windows` aside, make up the total of **1266**, and nothing else counts
 toward it: that is the definition of "one complete pass". The figures count
 *documented* claims — the rows of the tables below — not the lines a run
 prints: a table row covering "one assertion per shipped binary" is one claim
@@ -765,7 +765,7 @@ payload read back on the receiving side.
 | an interrupted refresh is taken back | A keeper killed between Claude Code's refresh and the rename leaves the only live pair in its work folder. | A newer pair planted in `.keeper-work/`: the slot holds it, nothing asked upstream. |
 | --dry-run writes nothing | The keeper can be pointed at a real volume to read it. | Tree checksums identical, no `keeper*.json`, « would refresh » per due slot. |
 | the lock is sync-creds' | A sync, a switch and a refresh never interleave. | A held `.sync-creds.lock`: skipped and said. `claude-account use` during a slowed refresh waits, then the container holds the refreshed pair whole. |
-| the daemon: one per machine; post-start.d/57 | A boot starts it once, and not where there is nothing to keep. | `start` twice: one process, `already running`; the hook's three skips (`CREDS_KEEPER=0`, no volume, local Ollama) and its start. |
+| the daemon: one per machine; post-start.d/57 | A boot starts it once, and not where there is nothing to keep. | `start` twice: one process, `already running`; the hook's skips (unset or `CREDS_KEEPER=0` = off, it is opt-in; no volume; local Ollama) and its start with `CREDS_KEEPER=1` in `.env`. |
 | claude-account keeper | The image's account tool shows the keeper's view, and says when there is none. | The status lines for the fake volume; without the program on the PATH: `creds-keeper is not installed`, exit 1. |
 
 ---
@@ -948,7 +948,7 @@ a throwaway repository — never through `settings.json`, for the same reason as
 
 ## `claude-general` — the general level and the auto-memory volume {#claude-general}
 
-**10 assertions · container · [`test/claude-general.test.sh`](test/claude-general.test.sh)**
+**13 assertions · container · [`test/claude-general.test.sh`](test/claude-general.test.sh)**
 
 `bin/claude-general` plugs a volume shared by every devcontainer of a host
 (`/opt/claude-general`) into Claude Code's user level; `bin/claude-memory`
@@ -961,13 +961,16 @@ Everything runs on throwaway trees (a fake volume, `~/.claude`, workspace);
 | rw : seed, link, commit | A new volume gets the image skeleton and the project's stage; `~/.claude/CLAUDE.md` imports both files, `rules/general` and each skill are links, the volume is a repository, the volume is in `additionalDirectories`. | A boot on an empty volume, every piece read back. |
 | a volume Docker pre-filled with the skeleton : the staged content wins | Docker copies the skeleton (CLAUDE.md included) into a volume it creates, so « seeded » cannot be read from CLAUDE.md: without a repository the stage goes in first and wins, the skeleton fills the rest, and once the repository exists the stage is never copied again. | The skeleton copied in by hand, then two boots. |
 | idempotent, and never over the user's own | One block however many boots; the user's own lines and a personal skill of the same name survive, and the shadowing is said; an edit becomes a commit; a skill gone from the volume loses its link. | A second and third boot. |
-| off : unplugged on a Reopen | The block, the rules link and the right to write go; personal files stay; no warning. | `CLAUDE_GENERAL=off`, boot. |
-| ro : linked, never written | Unset reads as ro; the user's settings are untouched; nothing is committed; a mount that disagrees with the switch is named with its repair. | A read-only volume, then each mismatch. |
-| missing pieces warn, the boot goes on | No volume, an empty read-only one, an unknown value: exit 0 and one line saying what to do; nothing written in the image directory. | `CLAUDE_GENERAL_MOUNTED=0`, `chmod a-w`, `maybe`. |
+| off : an alias of classic, unplugged on a Reopen | `off` reads as classic (one quiet line); the block, the rules link and the right to write go; personal files stay; no warning. | `CLAUDE_GENERAL=off`, boot. |
+| ro : linked, never written | ro links; the user's settings are untouched; nothing is committed; a mount that disagrees with the switch is named with its repair. | A read-only volume, then each mismatch. |
+| missing pieces warn, the boot goes on | No volume (the repair names `claude-general mode`), an empty read-only one, an unknown value (read as classic, plugs nothing): exit 0 and one line saying what to do; nothing written in the image directory. | `CLAUDE_GENERAL_MOUNTED=0`, `chmod a-w`, `maybe`. |
 | scope guard : a writing project syncs its names | `--sync-names` runs before the commit in rw only; a failing guard is a warning; no guard, no word. | A fake guard writing a file in the volume. |
 | mirror and restore | Each commit reaches the mirror's working tree; a restore into a fresh skeleton archives what was there first, then fast-forwards later. | Two volumes and one mirror. |
-| mode : the switch by command | `mode` shows the switch and the real mount; `mode rw|ro|off` writes the switch in place plus the two mount variables (the private stand-in volume for off, withdrawn after), refuses an unknown value, says the mount follows only at the next Rebuild Container, and names a literal mode in the compose file. | A `.env` with comments and duplicates, a compose file with `:ro`. |
-| claude-memory, and the launchers | The root and every repository with memories get `autoMemoryDirectory` (other keys kept), memories are copied and the original kept, a second boot never copies over, a tracked settings file is refused; 77 and 78 are `@required false` and exit 0 without the command. | Slugged `~/.claude/projects/*/memory`, `git status`. |
+| mode : the switch by command | `mode` shows the switch, what it means and the real mount; `mode classic|ro|rw` writes the switch in place plus the mount variables (`CLAUDE_GENERAL_MOUNT=volume` for ro / rw, `CLAUDE_GENERAL_READ_ONLY=false` for rw, none in classic), `off` writes classic, a draft's `CLAUDE_GENERAL_MODE` and off stand-in are withdrawn, an unknown value is refused, the mount follows only at the next Rebuild Container, and a literal mode in the compose file is named (`:ro`, `read_only: true`). | A `.env` with comments and duplicates, compose files in both forms. |
+| classic : the default, as before | Unset (and `classic`) prints one quiet line; `~/.claude`, the workspace, both volumes and `.env` are byte-identical after a boot of both commands — a project coming from 1.17 gets nothing new. | Snapshots (paths, modes, link targets, md5) before and after. |
+| classic after ro / rw : what was plugged is taken back | Back to classic, the import block, the links and the grant go (the user's own kept), each `autoMemoryDirectory` of ours is removed (a file left empty is deleted, other keys kept, a foreign value never touched), the memories stay in the volume. | An rw boot then a classic one, a foreign value. |
+| classic : the two opt-in skills merge no hook (bin/sync-skills) | In classic `settings.json` comes out byte-identical to an image without `claude-general` and `scope-guard`; ro merges their three hooks; back in classic they are pruned. | `bin/sync-skills` on the real skills and on a copy without the two, commands' skills dir normalised. |
+| claude-memory, and the launchers | With `CLAUDE_GENERAL=rw`, the root and every repository with memories get `autoMemoryDirectory` (other keys kept), memories are copied and the original kept, a second boot never copies over, a tracked settings file is refused; 77 and 78 are `@required false` and exit 0 without the command. | Slugged `~/.claude/projects/*/memory`, `git status`. |
 
 ---
 

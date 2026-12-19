@@ -22,6 +22,10 @@
 #
 # Linking COPIES what the default directory held and leaves the original in
 # place, so nothing is lost and removing the setting brings the old state back.
+# It follows the general level's switch (CLAUDE_GENERAL in .devcontainer/.env):
+# only `ro` and `rw` link. In `classic` — the default — `boot` links nothing
+# and removes the autoMemoryDirectory an earlier boot wrote (only a value
+# inside the volume), so auto memory is back in ~/.claude/projects.
 # `boot` and `commit --hook` always exit 0.
 
 set -uo pipefail
@@ -29,10 +33,56 @@ set -uo pipefail
 DIR="${CLAUDE_MEMORY_DIR:-/opt/claude-memory}"
 WS="${CLAUDE_MEMORY_WORKSPACE:-/workspace}"
 CLAUDE_HOME="${DEVC_CLAUDE_HOME:-/home/node/.claude}"
+ENV_FILE="${DEVC_ENV_FILE:-/workspace/.devcontainer/.env}"
 
+# The empty tmpfs the compose file mounts in classic is not a volume.
 mounted() {
   case "${CLAUDE_MEMORY_MOUNTED:-}" in 1) return 0 ;; 0) return 1 ;; esac
-  awk -v d="$DIR" '$2 == d { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null
+  awk -v d="$DIR" '$2 == d && $3 != "tmpfs" { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null
+}
+
+# The general level's switch, as bin/claude-general reads it: ro or rw, or
+# anything else (unset, classic, off, a typo) = classic.
+opted_in() {
+  case "$(sed -n 's/^CLAUDE_GENERAL=//p' "$ENV_FILE" 2>/dev/null | tail -n 1 | sed -E 's/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')" in
+    ro|rw) return 0 ;;
+  esac
+  return 1
+}
+
+# classic: take back the autoMemoryDirectory boot wrote. The workspace root is
+# linked first by every ro / rw boot, so a root without our value means there
+# is nothing to take back, and the workspace is not walked.
+unlink_all() {
+  local f n=0 out
+  [ -f "$WS/.claude/settings.local.json" ] && grep -qF "\"$DIR/" "$WS/.claude/settings.local.json" 2>/dev/null || return 0
+  while IFS= read -r f; do
+    out="$(python3 - "$f" "$DIR" <<'PY'
+import json, os, sys
+path, d = sys.argv[1], sys.argv[2].rstrip('/') + '/'
+try:
+    with open(path, encoding='utf-8') as fh:
+        data = json.load(fh)
+except (OSError, ValueError):
+    raise SystemExit(0)
+v = data.get('autoMemoryDirectory') if isinstance(data, dict) else None
+if not isinstance(v, str) or not v.startswith(d):
+    raise SystemExit(0)
+del data['autoMemoryDirectory']
+if data:
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+        fh.write('\n')
+    os.replace(tmp, path)
+else:
+    os.remove(path)   # nothing left but our key: the file was ours
+print('x')
+PY
+)" && [ -n "$out" ] && n=$((n + 1))
+  done < <(find "$WS" -maxdepth 5 \( -name node_modules -o -name .git \) -prune -o -path '*/.claude/settings.local.json' -print 2>/dev/null)
+  [ "$n" -gt 0 ] && echo "✓ claude-memory: classic — autoMemoryDirectory removed from $n settings file(s) ; auto memory is back in $CLAUDE_HOME/projects (what was written in $DIR since stays there)"
+  return 0
 }
 
 g() { git -C "$DIR" -c user.name="${GIT_AUTHOR_NAME:-$(git config user.name 2>/dev/null || echo claude-memory)}" \
@@ -146,6 +196,7 @@ commit() {   # commit [quiet]
 
 boot() {
   local repo
+  opted_in || { unlink_all; return 0; }
   if ! mounted; then echo "claude-memory: no volume mounted at $DIR — auto memory stays in $CLAUDE_HOME/projects"; return 0; fi
   if ! { touch "$DIR/.w.$$" 2>/dev/null && rm -f "$DIR/.w.$$"; }; then
     echo "⚠ claude-memory: $DIR is not writable — auto memory stays in $CLAUDE_HOME/projects"; return 0

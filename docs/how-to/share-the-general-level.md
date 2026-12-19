@@ -10,9 +10,14 @@ container**, unless the step says otherwise.*
 
 ---
 
+Nothing of this is on by default. A project that does not write the
+`CLAUDE_GENERAL` line below is in `classic` mode: the image plugs nothing,
+creates no volume, merges no new hook into `~/.claude/settings.json` and leaves
+auto memory in `~/.claude/projects/` — the same as before 1.18.
+
 ## Steps
 
-### 1. Mount the two volumes
+### 1. Declare the two mounts
 
 A project created with `devc init` 0.17 or later already has these lines. In
 an older one, add them to `.devcontainer/docker-compose.yml`:
@@ -21,8 +26,13 @@ an older one, add them to `.devcontainer/docker-compose.yml`:
 services:
   app:
     volumes:
-      - claude-general:/opt/claude-general:${CLAUDE_GENERAL_MODE:-ro}
-      - claude-memory:/opt/claude-memory
+      - type: ${CLAUDE_GENERAL_MOUNT:-tmpfs}
+        source: ${CLAUDE_GENERAL_MOUNT:+claude-general}
+        target: /opt/claude-general
+        read_only: ${CLAUDE_GENERAL_READ_ONLY:-true}
+      - type: ${CLAUDE_GENERAL_MOUNT:-tmpfs}
+        source: ${CLAUDE_GENERAL_MOUNT:+claude-memory}
+        target: /opt/claude-memory
 
 volumes:
   claude-general:
@@ -31,8 +41,10 @@ volumes:
     name: claude-memory-${DC_PROJECT:-my-project}
 ```
 
-Neither is `external`: Docker creates a missing volume, and a new
-`claude-general` starts with the image's neutral skeleton.
+Without the two variables (classic), each line mounts an empty tmpfs and the
+volumes are not used, so Docker creates neither. With them, neither volume is
+`external`: Docker creates a missing one, and a new `claude-general` starts
+with the image's neutral skeleton.
 
 ### 2. Choose what this project may do
 
@@ -44,20 +56,21 @@ CLAUDE_GENERAL=rw
 
 | Value | The project |
 |---|---|
-| `rw` | reads the general level and may write to it |
-| `ro` (and unset) | reads it ; a write fails |
-| `off` | does not see it at all — a private, empty volume is mounted instead |
+| `classic` (and unset, and `off`) | does not see it: nothing plugged, no volume, auto memory stays in `~/.claude/projects/` — as before 1.18 |
+| `ro` | reads the general level ; a write fails ; auto memory in its own volume |
+| `rw` | reads the general level and may write to it ; auto memory in its own volume |
 
-`devc initialize` turns that key into the two variables the mount reads
-(`CLAUDE_GENERAL_MODE`, `CLAUDE_GENERAL_VOLUME`) each time the window opens.
-For a project that must never write, hard-code the mode in the compose file
-instead — `claude-general:/opt/claude-general:ro` — so that no edit of `.env`
-can widen it.
+`devc initialize` turns that key into the two variables the mounts read
+(`CLAUDE_GENERAL_MOUNT=volume` for `ro` and `rw`, `CLAUDE_GENERAL_READ_ONLY=false`
+for `rw`) each time the window opens, and removes them in classic. For a
+project that must never write, hard-code `read_only: true` in the compose file
+instead, so that no edit of `.env` can widen it.
 
-`claude-general mode` (`wtf general mode`) shows the switch and the mount the
-container really has ; `claude-general mode rw|ro|off` writes the key and the
-two variables itself, for a CLI that does not derive them yet. The links follow
-at the next start ; the mount mode only at the next Rebuild Container.
+`claude-general mode` (`wtf general mode`) shows the switch, what it means and
+the mount the container really has ; `claude-general mode classic|ro|rw` writes
+the key and the two variables itself, for a CLI that does not derive them yet.
+The links follow at the next start ; the mount only at the next Rebuild
+Container.
 
 ### 3. Rebuild the container
 
@@ -100,5 +113,8 @@ replaced.
 
 ## Turn it off
 
-`CLAUDE_GENERAL=off` in `.env`, then reopen the window: the links are removed
-at once. Rebuild to drop the shared mount as well.
+`CLAUDE_GENERAL=classic` in `.env` (or `claude-general mode classic`), then
+reopen the window: the links, the right to write, the two skills' hooks and
+each repository's `autoMemoryDirectory` are removed at once — auto memory is
+read from `~/.claude/projects/` again ; what was written in the memory volume
+meanwhile stays there. Rebuild to drop the mounts as well.

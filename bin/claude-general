@@ -13,18 +13,20 @@
 #
 #   claude-general boot            seed an empty volume, plug or unplug, commit leftovers (post-start.d/77)
 #   claude-general status          switch, mount, links, git state — read-only
-#   claude-general mode [rw|ro|off] show the switch and the real mount ; with a value, write it to .env
+#   claude-general mode [classic|ro|rw] show the switch and the real mount ; with a value, write it to .env
 #                                  (links follow at the next start, the mount at the next Rebuild Container)
 #   claude-general commit [--hook] commit the volume's changes ; push them to the mirror when one is set
 #   claude-general restore [SRC]   bring the volume to the mirror's (or SRC's) history
 #   claude-general unlink          remove everything `boot` plugged in
 #
-# The switch is CLAUDE_GENERAL=rw|ro|off in .devcontainer/.env, read from the
-# FILE (a Reopen is enough to unplug). Unset reads as `ro`: a project that said
-# nothing may read the general level, never write it. `devc initialize` derives
-# the mount from the same key (CLAUDE_GENERAL_MODE, CLAUDE_GENERAL_VOLUME), and
-# a mount only changes when the container is recreated — `boot` says so when
-# the two disagree.
+# The switch is CLAUDE_GENERAL=classic|ro|rw in .devcontainer/.env, read from
+# the FILE (a Reopen is enough to unplug). Unset reads as `classic`, and `off`
+# is another name for it: nothing general is plugged and auto memory stays where
+# it was — a project that said nothing behaves as before 1.18. `devc initialize`
+# derives the mount from the same key (CLAUDE_GENERAL_MOUNT,
+# CLAUDE_GENERAL_READ_ONLY ; without them the compose file mounts an empty
+# tmpfs and creates no volume), and a mount only changes when the container is
+# recreated — `boot` says so when the two disagree.
 #
 # Nothing here may stop a boot: `boot` and `commit --hook` always exit 0, and a
 # missing piece is one `⚠` line with its repair.
@@ -46,15 +48,25 @@ env_val() {
 
 switch() {
   local v; v="$(env_val CLAUDE_GENERAL)"
-  case "$v" in rw|ro|off) printf '%s' "$v" ;; '') printf 'ro' ;; *) printf 'invalid:%s' "$v" ;; esac
+  case "$v" in rw|ro) printf '%s' "$v" ;; classic|off|'') printf 'classic' ;; *) printf 'invalid:%s' "$v" ;; esac
+}
+
+# What each value means, in one line (`mode` prints it).
+meaning() {
+  case "$1" in
+    classic) echo "nothing general is plugged, auto memory stays in $CLAUDE_HOME/projects — as before 1.18" ;;
+    ro)      echo "the general level is read, a write fails ; auto memory in the claude-memory volume" ;;
+    rw)      echo "the general level is read and written ; auto memory in the claude-memory volume" ;;
+  esac
 }
 
 # A volume, not the image's own directory: written there, a memory would live
-# in the container layer and vanish at the next recreate without a word.
+# in the container layer and vanish at the next recreate without a word. The
+# empty tmpfs the compose file mounts in classic is no volume either.
 # CLAUDE_GENERAL_MOUNTED=0|1 forces the answer (the tests have no mount).
 mounted() {
   case "${CLAUDE_GENERAL_MOUNTED:-}" in 1) return 0 ;; 0) return 1 ;; esac
-  awk -v d="$DIR" '$2 == d { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null
+  awk -v d="$DIR" '$2 == d && $3 != "tmpfs" { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null
 }
 
 writable() { [ -d "$DIR" ] && touch "$DIR/.w.$$" 2>/dev/null && rm -f "$DIR/.w.$$"; }
@@ -258,32 +270,32 @@ restore() {
 boot() {
   local sw; sw="$(switch)"
   case "$sw" in invalid:*)
-    echo "⚠ claude-general: CLAUDE_GENERAL=${sw#invalid:} is not rw, ro or off — read as off."
-    sw=off ;;
+    echo "⚠ claude-general: CLAUDE_GENERAL=${sw#invalid:} is not classic, ro or rw — read as classic."
+    sw=classic ;;
   esac
-  if [ "$sw" = off ]; then
-    unlink_all; echo "claude-general: off (CLAUDE_GENERAL=off in .env)"; return 0
+  # classic: plug nothing, and take back what an earlier ro / rw boot plugged
+  # (each piece only when it is there, so a project that never opted in sees
+  # no file touched).
+  if [ "$sw" = classic ]; then
+    unlink_all; echo "claude-general: general level : classic (as before)"; return 0
   fi
   if ! mounted; then
     unlink_all
-    if [ -n "$(env_val CLAUDE_GENERAL)" ]; then
-      echo "⚠ claude-general: CLAUDE_GENERAL=$sw but no volume is mounted at $DIR — nothing general is loaded."
-      echo "    Add the mount to .devcontainer/docker-compose.yml (docs/how-to/share-the-general-level.md), then Rebuild Container."
-    else
-      echo "claude-general: no volume mounted at $DIR — skipped"
-    fi
+    echo "⚠ claude-general: CLAUDE_GENERAL=$sw but no volume is mounted at $DIR — nothing general is loaded."
+    echo "    claude-general mode $sw (or devc initialize, cli >= 0.17) writes the mount's variables, then Rebuild Container ;"
+    echo "    a compose file without the lines: docs/how-to/share-the-general-level.md."
     return 0
   fi
   if writable; then
     if [ "$sw" = ro ]; then
       echo "⚠ claude-general: CLAUDE_GENERAL=ro but the volume is mounted writable."
-      echo "    Rebuild Container so the mount follows .env (devc initialize sets CLAUDE_GENERAL_MODE=ro)."
+      echo "    Rebuild Container so the mount follows .env (devc initialize drops CLAUDE_GENERAL_READ_ONLY=false)."
     else
       seed; sync_names; commit quiet || echo "⚠ claude-general: could not commit the volume's changes (git -C $DIR status)"
     fi
   elif [ "$sw" = rw ]; then
     echo "⚠ claude-general: CLAUDE_GENERAL=rw but the volume is mounted read-only — nothing can be written."
-    echo "    Rebuild Container so the mount follows .env (devc initialize sets CLAUDE_GENERAL_MODE=rw)."
+    echo "    Rebuild Container so the mount follows .env (devc initialize sets CLAUDE_GENERAL_READ_ONLY=false)."
   fi
   if [ ! -f "$DIR/CLAUDE.md" ]; then
     unlink_all
@@ -311,59 +323,73 @@ set_env() {   # set_env KEY VALUE   (VALUE empty: remove the active lines)
 }
 
 # The mount mode Docker actually applied, and whether the compose file spells
-# it literally (then no .env line can change it).
+# it literally (then no .env line can change it): `read_only: true` in the
+# mount's long form, or a literal `:ro` in the short one.
 mount_state() {
   if ! mounted; then printf 'none'; elif writable; then printf 'writable'; else printf 'read-only'; fi
 }
 literal_mode() {
   local f="${CLAUDE_GENERAL_COMPOSE:-$(dirname "$ENV_FILE")/docker-compose.yml}"
-  sed -n "s#^[[:space:]]*-[[:space:]]*claude-general:$DIR:\(r[ow]\)[[:space:]]*\$#\1#p" "$f" 2>/dev/null | tail -n 1
+  awk -v d="$DIR" '
+    function flush() { if (t && ro != "") print ro; t = 0; ro = "" }
+    /^[[:space:]]*-[[:space:]]/ { flush() }
+    { line = $0; sub(/[[:space:]]+$/, "", line) }
+    line ~ /^[[:space:]]*-[[:space:]]*claude-general:/ && line ~ (":" d ":r[ow]$") { print substr(line, length(line) - 1); next }
+    line ~ /target:[[:space:]]*/ { v = line; sub(/.*target:[[:space:]]*/, "", v); if (v == d) t = 1 }
+    line ~ /read_only:[[:space:]]*(true|false)$/ { ro = (line ~ /true$/) ? "ro" : "rw" }
+    END { flush() }' "$f" 2>/dev/null | tail -n 1
 }
 
-# mode            show the switch, the real mount, and whether they agree
-# mode rw|ro|off  write the switch and the two variables the mount reads —
-#                 the same ones `devc initialize` (cli >= 0.17) derives, so an
-#                 older CLI follows too. Links follow at the next start; the
-#                 mount mode only at the next Rebuild Container.
+# mode                 show the switch, what it means, the real mount, and whether they agree
+# mode classic|ro|rw   write the switch and the variables the mount reads —
+#                      the same ones `devc initialize` (cli >= 0.17) derives, so
+#                      an older CLI follows too ; `off` writes `classic`. Links
+#                      follow at the next start; the mount only at the next
+#                      Rebuild Container.
 mode() {
   local want="${1:-}" sw ms lit project
   sw="$(switch)"; ms="$(mount_state)"; lit="$(literal_mode)"
   if [ -z "$want" ]; then
-    echo "switch   CLAUDE_GENERAL=$sw$([ -n "$(env_val CLAUDE_GENERAL)" ] || echo ' (unset, read as ro)')  — $ENV_FILE"
+    echo "switch   CLAUDE_GENERAL=$sw$([ -n "$(env_val CLAUDE_GENERAL)" ] || echo ' (unset, read as classic)')  — $ENV_FILE"
+    case "$sw" in invalid:*) ;; *) echo "means    $(meaning "$sw")" ;; esac
     echo "mount    $ms$([ -n "$lit" ] && echo " — the compose file fixes it to :$lit, .env cannot change it")"
     case "$sw:$ms" in
-      rw:writable|ro:read-only|off:none|off:read-only|invalid:*:*) ;;
-      *:none) echo "⚠ no volume is mounted: add the compose lines, then Rebuild Container." ;;
+      rw:writable|ro:read-only|classic:*|invalid:*:*) ;;
+      *:none) echo "⚠ no volume is mounted: claude-general mode $sw writes the mount's variables, then Rebuild Container." ;;
       *) echo "⚠ the mount does not follow the switch yet: it changes at the next Rebuild Container." ;;
     esac
-    echo "change   wtf general mode rw|ro|off"
+    echo "change   wtf general mode classic|ro|rw"
     return 0
   fi
-  case "$want" in rw|ro|off) ;; *) echo "✗ claude-general mode: $want is not rw, ro or off" >&2; return 2 ;; esac
+  case "$want" in off) want=classic ;; classic|rw|ro) ;;
+    *) echo "✗ claude-general mode: $want is not classic, ro or rw" >&2; return 2 ;; esac
   if [ -e "$ENV_FILE" ]; then [ -w "$ENV_FILE" ]; else [ -w "$(dirname "$ENV_FILE")" ]; fi \
     || { echo "✗ claude-general mode: $ENV_FILE is not writable" >&2; return 1; }
   project="$(env_val DC_PROJECT)"; project="${project:-${DC_PROJECT:-}}"
   set_env CLAUDE_GENERAL "$want" || { echo "✗ claude-general mode: could not write $ENV_FILE" >&2; return 1; }
-  set_env CLAUDE_GENERAL_MODE "$([ "$want" = rw ] && echo rw || echo ro)"
-  if [ "$want" = off ] && [ -n "$project" ]; then
-    set_env CLAUDE_GENERAL_VOLUME "claude-general-off-$project"
-  elif [ "$want" != off ] && [ "$(env_val CLAUDE_GENERAL_VOLUME)" = "claude-general-off-$project" ]; then
-    set_env CLAUDE_GENERAL_VOLUME ""
-  fi
+  # classic: no variable at all, so the compose file's defaults apply (an
+  # empty tmpfs, no volume created). MODE is what the short form
+  # (`claude-general:/opt/claude-general:${CLAUDE_GENERAL_MODE:-ro}`) of compose
+  # files written before classic existed still reads.
+  set_env CLAUDE_GENERAL_MODE "$(case "$want" in rw) echo rw ;; ro) echo ro ;; esac)"
+  set_env CLAUDE_GENERAL_MOUNT "$([ "$want" = classic ] || echo volume)"
+  set_env CLAUDE_GENERAL_READ_ONLY "$([ "$want" = rw ] && echo false)"
+  # The private stand-in volume of the old `off`: only our own value goes.
+  [ -n "$project" ] && [ "$(env_val CLAUDE_GENERAL_VOLUME)" = "claude-general-off-$project" ] && set_env CLAUDE_GENERAL_VOLUME ""
   echo "✓ claude-general: CLAUDE_GENERAL=$want written to $ENV_FILE (was $sw)"
+  echo "    $want: $(meaning "$want")"
   echo "    Links and the right to write: at the next start (Reopen), or now: claude-general boot"
   if [ -n "$lit" ]; then
     echo "    Mount: the compose file fixes it to :$lit — .env does not change it; edit that line to change it."
   else
-    echo "    Mount mode: fixed when the container is created — it becomes $([ "$want" = rw ] && echo writable || echo read-only) at the next Rebuild Container (now: $ms)."
+    echo "    Mount: fixed when the container is created — it becomes $(case "$want" in rw) echo writable ;; ro) echo read-only ;; *) echo 'none (an empty tmpfs)' ;; esac) at the next Rebuild Container (now: $ms)."
   fi
-  [ "$want" = off ] && [ -z "$project" ] && echo "    DC_PROJECT unknown here: devc initialize sets CLAUDE_GENERAL_VOLUME for off on the host."
   return 0
 }
 
 status() {
   local sw l; sw="$(switch)"
-  echo "switch   CLAUDE_GENERAL=${sw} ($ENV_FILE$([ -n "$(env_val CLAUDE_GENERAL)" ] || echo ' — unset, read as ro'))"
+  echo "switch   CLAUDE_GENERAL=${sw} ($ENV_FILE$([ -n "$(env_val CLAUDE_GENERAL)" ] || echo ' — unset, read as classic'))"
   if mounted; then echo "volume   $DIR mounted, $(writable && echo writable || echo read-only)"
   else echo "volume   none mounted at $DIR"; fi
   echo "import   $(grep -c '^@' "$CLAUDE_HOME/CLAUDE.md" 2>/dev/null || echo 0) line(s) in $CLAUDE_HOME/CLAUDE.md"
