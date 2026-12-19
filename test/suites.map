@@ -1,0 +1,109 @@
+# Which suites a changed file concerns — read by test/select-suites.sh, used
+# by `run-all.sh --changed <base>`. Two tables.
+#
+# 1. The suites. Every id `run-all.sh` runs is here, and every test/*.test.sh
+#    is the entry of one (suite-map checks both). side = where it runs:
+#    container (bash 4, GNU), host (needs Docker), both (overlay: layer 1 in
+#    the container, layer 2 against the image).
+#
+#    A suite already covers every repo path its entry script spells out
+#    (`bin/notify`, `assets/opt/skills/scope-guard/`, `bin/*`) — derived, not
+#    listed below — unless the line ends `declared-only` (suite-map: the
+#    paths it names are fixtures, not what it tests).
+#
+# suite  <name>               <side>     <entry>
+suite    conf                 container  test/conf.test.sh
+suite    manifest             container  test/manifest.test.sh
+suite    firewall             container  test/run-firewall-suites.sh
+suite    toolkit              container  test/toolkit.test.sh
+suite    claude-account       container  test/claude-account.test.sh
+suite    creds-watch          container  test/creds-watch.test.sh
+suite    creds-keeper         container  test/creds-keeper.test.sh
+suite    vscode-logs-mirror   container  test/vscode-logs-mirror.test.sh
+suite    session-signals      container  test/session-signals.test.sh
+suite    devc-sweep           container  test/devc-sweep.test.sh
+suite    session-hibernate    container  test/session-hibernate.test.sh
+suite    ll-router            container  test/ll-router.test.sh
+suite    agent-browser        container  test/agent-browser.test.sh
+suite    worktree-guard       container  test/worktree-guard.test.sh
+suite    claude-general       container  test/claude-general.test.sh
+suite    scope-guard          container  test/scope-guard.test.sh
+suite    notify-cli           container  test/notify-cli.test.sh
+suite    suite-map            container  test/suite-map.test.sh  declared-only
+suite    overlay              both       test/overlay.test.sh
+suite    image                host       test/run-image-suites.sh
+suite    port-gate-basic      host       test/reload-basic-isolated.sh
+suite    port-gate-strict     host       test/reload-strict-isolated.sh
+suite    agent-browser-live   host       test/agent-browser-live.sh
+suite    extend               host       test/extend.test.sh
+
+# 2. Declared rows, for what no entry script names. <pattern> is a bash glob
+#    on the repo-relative path (`*` crosses `/`) ; <suites> is a comma list,
+#    `*` = every suite, `-` = nothing to run, on purpose. A file matched by
+#    nothing here and named by no suite is printed « no suite covers <file> ».
+#
+# Every suite depends on these: the image, the runner, the shared helpers.
+Dockerfile                        *
+.dockerignore                     *
+package.json                      *
+test/run-all.sh                   *
+test/lib/*                        *
+
+# The selection itself.
+test/select-suites.sh             suite-map
+test/suites.map                   suite-map
+
+# Everything the image ships is checked against the built image.
+bin/*                             manifest,image
+assets/*                          manifest,image
+keeper/creds-keeper               creds-keeper,image
+cc-versions.json                  manifest
+
+# Called through another binary or from the image path, not by repo path.
+bin/claude-memory                 claude-general
+bin/restore-ext-patches           toolkit,extend
+bin/sync-skills                   overlay,extend
+bin/devc-hook                     overlay,extend
+bin/boot-summary                  overlay
+bin/mitm-init.sh                  firewall,port-gate-strict
+bin/init-firewall.sh              firewall,port-gate-basic,port-gate-strict
+bin/reload-firewall               port-gate-basic,port-gate-strict
+bin/compile-policy.py             port-gate-basic,port-gate-strict,extend
+bin/firewall-docker-setup.sh      extend
+bin/firewall-digest.sh            port-gate-basic,port-gate-strict
+bin/firewall-blocks               firewall
+bin/test-firewall.sh              firewall
+bin/outbound-tester               firewall
+bin/install-extensions            image
+bin/sync-creds                    creds-watch,claude-account
+assets/etc-firewall/*             firewall,port-gate-basic,port-gate-strict,extend
+assets/opt/hooks/*                overlay,extend
+assets/opt/skills/*               overlay,extend
+assets/opt/skills/scope-guard/*   scope-guard
+assets/opt/skills/agent-browser/* agent-browser,agent-browser-live
+assets/opt/skills/visual-loop/*   agent-browser,agent-browser-live
+assets/opt/skills/session-gap/*   session-signals
+assets/opt/skills/prepare-plan/*  session-signals
+assets/vscode-ext-patchs/*        toolkit,extend
+assets/opt/claude-general/*       claude-general
+test/scope-guard/*                scope-guard
+test/player/*                     agent-browser-live
+
+# Outside `wtf image test`: the release gate, host probes, docs.
+test/release-check.sh             -
+test/gate-host.sh                 -
+test/resolve-check.sh             -
+test/ref-transition.sh            -
+test/bare-project.sh              -
+test/bench-matrix.sh              -
+test/build-progress.py            -
+test/host/*                       -
+test/host-agent.Tests.ps1         -
+test/PSScriptAnalyzerSettings.psd1 -
+.github/*                         -
+docs/*                            -
+stacks/*                          -
+*.md                              -
+LICENSE                           -
+.gitignore                        -
+.claude/*                         -

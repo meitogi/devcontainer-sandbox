@@ -9,6 +9,18 @@ Where to read first: [README.md](README.md) (consumers), [EXTENDING.md](EXTENDIN
 [NEXT-UPDATE.md](NEXT-UPDATE.md) (committed but not yet shipped),
 [RELEASING.md](RELEASING.md) (cutting a release).
 
+## Tests — what a change touches, then the full run
+
+- While iterating and at a merge gate : `wtf image test --changed <base>`
+  (the suites the files changed since `<base>` concern, in parallel) or
+  `--suites a,b`. Read its `no suite covers <file>` lines : an uncovered
+  change gets a suite or a row in [test/suites.map](test/suites.map).
+- The full run (`wtf image test`, no flag) on both sides, once, before a
+  release — `--changed` is never a full pass.
+- A new suite : its `run "<id>"` line in [test/run-all.sh](test/run-all.sh),
+  its `suite` line in the map, its section in [TESTING.md](TESTING.md) —
+  `suite-map` fails until all three exist.
+
 ## Cutting a release — the tag IS the release notes
 
 Every `v<version>` tag is an **annotated** tag whose message is the release

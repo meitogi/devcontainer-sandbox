@@ -1,6 +1,6 @@
 # Image test catalogue
 
-**1045 assertions**, each documented twice: what it protects, in plain
+**1263 assertions**, each documented twice: what it protects, in plain
 language and with no prerequisites — then the mechanism, for whoever touches
 the code.
 
@@ -47,6 +47,41 @@ image:
 bash test/run-image-suites.sh --build && wtf image test
 ```
 
+### Only what a change touches
+
+```
+wtf image test --changed master
+wtf image test --suites claude-general,manifest
+```
+
+`--changed <base>` runs the suites the files changed since `<base>` concern —
+committed, staged, unstaged and untracked. `--suites a,b` runs exactly those.
+A suite covers a file when its entry script names the path (derived), or when a
+row of [`test/suites.map`](test/suites.map) says so (declared) ; the
+`Dockerfile`, `.dockerignore`, `package.json`, `test/run-all.sh` and `test/lib/`
+select every suite. Each changed file is printed with its suites, and a file
+nothing covers is printed `⚠ no suite covers <file>` — never skipped silently.
+To see the selection without running it:
+
+```
+bash test/select-suites.sh --changed master
+```
+
+A targeted run starts its container-side suites **in parallel**, each with its
+own `TMPDIR`, and prints one summary ; host suites stay sequential (one Docker
+daemon, fixed host ports). In the devcontainer it names what the host still
+owes for the same change, and on the host the container replay gets the same
+selection. Its log is `test/results/<side>-targeted.log`, so a targeted run
+never stands in for a full one.
+
+**The full run (no flag) on both sides is still due** before a release — once,
+on the version being released — and whenever `run-all.sh`, the map or a shared
+file changed (`--changed` already selects everything then).
+
+A new suite is added in three places, or `suite-map` goes red: its `run` line
+in `run-all.sh` (the id first), its `suite` line in `test/suites.map`, and its
+section here.
+
 ## Breakdown
 
 | Suite | Half | Assertions | The question asked |
@@ -66,6 +101,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`worktree-guard`](#worktree-guard) | container | 5 | does every `git worktree add` land under `.claude/worktrees/`? |
 | [`claude-general`](#claude-general) | container | 10 | does the shared general level plug in, follow its rw / ro / off switch and seed from the project's stage, without ever stopping a boot? |
 | [`scope-guard`](#scope-guard) | container | 8 | is a write to the general level refused when it names a project, a path or data, and does the monthly sort propose without touching anything? |
+| [`suite-map`](#suite-map) | container | 18 | does `--changed` pick the suites a file concerns, say when none does, and can a suite be left out of the map? |
 | [`notify-cli`](#notify-cli) | container | 19 | does `notify send` append exactly the contract's `send` line, and refuse everything else? |
 | [`agent-browser`](#agent-browser) | container | 125 | can the agent get a browser of its own — or two at once — reach only what the project allows, look the same headless, and hand it to the user? |
 | [`host-agent-windows`](#host-agent-windows) | Windows (pure part: any pwsh) | 26 | does the Windows host agent install, stop and clean up after itself the way the Mac's does? |
@@ -81,7 +117,7 @@ bash test/run-image-suites.sh --build && wtf image test
 | [`port-gate strict`](#port-gate-strict) | host | 24 | …and the same, with mitmproxy in the path? |
 | [`extend`](#extend) | host | 34 | and if someone builds from ours? |
 
-The twenty rows above make up the total of **1078**, and nothing else counts
+The rows above, `host-agent-windows` aside, make up the total of **1263**, and nothing else counts
 toward it: that is the definition of "one complete pass". The figures count
 *documented* claims — the rows of the tables below — not the lines a run
 prints: a table row covering "one assertion per shipped binary" is one claim
@@ -956,6 +992,39 @@ on a fixture volume and workspace under the tmp dir
 | `--sync-names` stores sha256 only, and a core without apps knows them | The volume holds no name in clear; a core with no `apps/` refuses a name another core synced. | The names file read back, a second workspace. |
 | the sort proposes each kind once and touches nothing | merge, covered, strip, move, stale, index, link; one card, `default: wait`, one rec, a table; the memory byte-identical after. | `--print` on the fixture. |
 | `--due` writes once a month, where `MEMORY_SORT_DIR` says, silent elsewhere | The first run writes the card and one line of context; a second within 30 days, or a core without the plans folder, says nothing; the env var moves the card and its URL. | Four `--due` runs. |
+
+---
+
+## `suite-map` — the selection behind `--changed` {#suite-map}
+
+**18 assertions · container · [`test/suite-map.test.sh`](test/suite-map.test.sh)**
+
+[`test/select-suites.sh`](test/select-suites.sh) reads
+[`test/suites.map`](test/suites.map) and turns a list of files into the suites
+`run-all.sh --changed` runs. It is driven with `--files`, then with
+`--changed` on a throwaway git copy of the tree. Its own suite line is
+`declared-only`: the paths this file names are fixtures, not what it tests.
+
+| Assertion | What it guarantees | Mechanism |
+|---|---|---|
+| bin/claude-general -> claude-general + manifest (+ image, host) | A change to one binary runs its own suite and the tree check, not the 1000 other assertions. | The selection compared as a string, in map order. |
+| the reason line names the file and its suites | Why a suite runs is readable in the log. | The stderr line, exact. |
+| bin/notify -> notify-cli + manifest (+ image) | Same, for a binary whose suite names it once. | Selection. |
+| a suite's own file -> that suite | Editing a suite reruns it. | `test/worktree-guard.test.sh` → `worktree-guard`. |
+| a firewall sub-suite -> firewall (derived from run-firewall-suites.sh) | A path named by the entry script is covered with no row in the map. | `assets/etc-firewall/tests/parse-ports.sh` selects `firewall` through `run-firewall-suites.sh`. |
+| *(×4)* `<file>` -> all `<n>` suites | What every suite depends on runs everything — even a helper added tomorrow under `test/lib/`. | `test/lib/portgate-common.sh`, `test/lib/a-new-helper.sh`, `Dockerfile`, `test/run-all.sh` against the full `--list`. |
+| an unmapped file selects nothing | A file outside the map does not trigger a random suite. | Empty stdout. |
+| an unmapped file is named: « no suite covers \<file\> » | **Never silent**: an uncovered change is seen. | The stderr line, exact. |
+| a declared doc selects nothing | Documentation changes run nothing. | `TESTING.md`, empty stdout. |
+| …and says it was declared, not forgotten | « Nothing to run » and « nobody thought of it » read differently. | The stderr line, exact. |
+| a row naming an unknown suite stops the selection (exit 2) | A typo in the map cannot select nothing quietly. | A scratch map through `SUITES_MAP`. |
+| --changed HEAD~1 = the commit + the edit (notify-cli, claude-general, manifest, image) | « Changed since » counts commits and the working tree alike. | One commit touching `bin/notify`, one unstaged edit of `bin/claude-general`. |
+| an untracked file counts as changed | A new file is part of the change. | `untracked-note.txt` is reported. |
+| an unknown base is refused (exit 2) | A mistyped base does not run nothing and call it green. | `--changed no-such-ref`. |
+| every test/*.test.sh is the entry of a suite in suites.map | **A new suite cannot be forgotten by the map.** | Each file looked up in `--list`. |
+| run-all.sh runs exactly the suites of suites.map | The map and the runner name the same suites, both ways. | The `run "<id>"` lines of `run-all.sh` (minus `container-half`) against `--list`. |
+| run-all.sh --suites refuses an unknown suite before running anything | A typo in `--suites` fails at once. | Exit 2, the name quoted. |
+| run-all.sh refuses an unknown option (exit 64) | A misspelt flag never falls back to a full run. | `--bogus`. |
 
 ---
 

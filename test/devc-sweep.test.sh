@@ -81,11 +81,11 @@ OUT=$("$SWEEP" 2>&1); RC=$?
 kept "report touches nothing: tmp candidate"        "$T/bot-exos-AbC123"
 kept "report touches nothing: scratch candidate"    "$C/-workspace/$U1"
 kept "report touches nothing: transcript"           "$L/projects/-workspace/$U1.jsonl"
-echo "$OUT" | grep -q "bot-exos-AbC123" && ok "report lists the tmp candidate" || ko "report lists the tmp candidate" "$OUT" "bot-exos-AbC123"
-echo "$OUT" | grep -q "$U2" && ko "report never lists the live session" "$U2 listed" "absent" || ok "report never lists the live session"
-echo "$OUT" | grep -qF 'run `devc-sweep --apply`' && ok "the hint names devc-sweep by default" || ko "the hint names devc-sweep by default" "$OUT" 'run `devc-sweep --apply`'
+grep -q "bot-exos-AbC123" <<<"$OUT" && ok "report lists the tmp candidate" || ko "report lists the tmp candidate" "$OUT" "bot-exos-AbC123"
+grep -q "$U2" <<<"$OUT" && ko "report never lists the live session" "$U2 listed" "absent" || ok "report never lists the live session"
+grep -qF 'run `devc-sweep --apply`' <<<"$OUT" && ok "the hint names devc-sweep by default" || ko "the hint names devc-sweep by default" "$OUT" 'run `devc-sweep --apply`'
 OUT=$(DEVC_SWEEP_APPLY_HINT="wtf cleanup --apply" DEVC_SWEEP_SUMMARY=1 "$SWEEP" 2>&1)
-echo "$OUT" | grep -qF 'run `wtf cleanup --apply`' && ok "a wrapper can name its own command" || ko "a wrapper can name its own command" "$OUT" 'run `wtf cleanup --apply`'
+grep -qF 'run `wtf cleanup --apply`' <<<"$OUT" && ok "a wrapper can name its own command" || ko "a wrapper can name its own command" "$OUT" 'run `wtf cleanup --apply`'
 got=$(echo "$OUT" | tail -1 | sed -E 's/=([0-9]+):[0-9]+/=\1/g')
 [ "$got" = "@@devc-sweep tmp=2 scratch=1 archive=1" ] && ok "the wrapper summary line counts each kind" || ko "the wrapper summary line counts each kind" "$got" "@@devc-sweep tmp=2 scratch=1 archive=1"
 
@@ -112,7 +112,7 @@ kept "recent transcript is kept"                    "$P/$U3.jsonl"
 
 echo "-- restore"
 OUT=$("$SWEEP" list-archived 2>&1)
-echo "$OUT" | grep -q "$U1" && ok "list-archived names it" || ko "list-archived names it" "$OUT" "$U1"
+grep -q "$U1" <<<"$OUT" && ok "list-archived names it" || ko "list-archived names it" "$OUT" "$U1"
 OUT=$("$SWEEP" restore 1111 2>&1); RC=$?
 [ "$RC" = 0 ] && ok "restore by id prefix exits 0" || ko "restore by id prefix exits 0" "$RC — $OUT" "0"
 got=$(cat "$P/$U1.jsonl" 2>/dev/null)
@@ -155,19 +155,20 @@ printf '%s\n' '{"type":"ai-title","aiTitle":"Other project chat"}' > "$Q/$U4.jso
 ancient "$P"; ancient "$Q"
 "$SWEEP" --apply >/dev/null 2>&1
 LIST=$("$SWEEP" archived --project -workspace 2>&1)
-echo "$LIST" | grep -q "Firewall reload fix" && ok "archived shows the custom title" || ko "archived shows the custom title" "$LIST" "Firewall reload fix"
-echo "$LIST" | grep -q "AI named firewall" && ko "custom title wins over the AI title" "AI title shown" "custom only" || ok "custom title wins over the AI title"
-echo "$LIST" | grep -q "Other project chat" && ko "archived lists the given project only" "other project listed" "absent" || ok "archived lists the given project only"
+grep -q "Firewall reload fix" <<<"$LIST" && ok "archived shows the custom title" || ko "archived shows the custom title" "$LIST" "Firewall reload fix"
+grep -q "AI named firewall" <<<"$LIST" && ko "custom title wins over the AI title" "AI title shown" "custom only" || ok "custom title wins over the AI title"
+grep -q "Other project chat" <<<"$LIST" && ko "archived lists the given project only" "other project listed" "absent" || ok "archived lists the given project only"
 M=$("$SWEEP" archived --project -workspace --match DOCKER 2>&1)
-echo "$M" | grep -q "Docker cleanup talk" && ! echo "$M" | grep -q "Firewall" && ok "--match filters titles, any case" || ko "--match filters titles, any case" "$M" "Docker only"
+grep -q "Docker cleanup talk" <<<"$M" && ! grep -q "Firewall" <<<"$M" && ok "--match filters titles, any case" || ko "--match filters titles, any case" "$M" "Docker only"
 SHOW=$("$SWEEP" show 4444 --plain 2>&1)
-echo "$SHOW" | grep -q "Fix the firewall reload" && echo "$SHOW" | grep -q "Reloading now." && ok "show prints what you and claude said" || ko "show prints what you and claude said" "$SHOW" "both messages"
-echo "$SHOW" | grep -q "SECRET-THOUGHT" && ko "show hides the thinking" "thinking shown" "hidden" || ok "show hides the thinking"
-echo "$SHOW" | grep -qF "[tools: Bash ×2]" && ok "show folds a run of tool calls" || ko "show folds a run of tool calls" "$SHOW" "[tools: Bash ×2]"
+grep -q "Fix the firewall reload" <<<"$SHOW" && grep -q "Reloading now." <<<"$SHOW" && ok "show prints what you and claude said" || ko "show prints what you and claude said" "$SHOW" "both messages"
+grep -q "SECRET-THOUGHT" <<<"$SHOW" && ko "show hides the thinking" "thinking shown" "hidden" || ok "show hides the thinking"
+grep -qF "[tools: Bash ×2]" <<<"$SHOW" && ok "show folds a run of tool calls" || ko "show folds a run of tool calls" "$SHOW" "[tools: Bash ×2]"
 kept "show restores nothing" "$L/archive/projects/-workspace/$U4.tar.gz"
 # An archive from before the index: its title is read from the tar, then indexed.
 rm -f "$L/archive/index.tsv"
-"$SWEEP" archived --project -workspace 2>&1 | grep -q "Firewall reload fix" && ok "a pre-index archive still shows its title" || ko "a pre-index archive still shows its title" "missing" "title"
+OUT=$("$SWEEP" archived --project -workspace 2>&1)
+grep -q "Firewall reload fix" <<<"$OUT" && ok "a pre-index archive still shows its title" || ko "a pre-index archive still shows its title" "missing" "title"
 grep -q "$U4" "$L/archive/index.tsv" 2>/dev/null && ok "…and is indexed for next time" || ko "…and is indexed for next time" "absent" "indexed"
 OUT=$("$SWEEP" restore 4444 5555 2>&1); RC=$?
 [ "$RC" = 0 ] && [ -f "$P/$U4.jsonl" ] && [ -f "$P/$U5.jsonl" ] && ok "restore takes several ids" || ko "restore takes several ids" "$RC — $OUT" "both back"
@@ -176,7 +177,7 @@ echo '{"new":1}' > "$P/$U5.jsonl"    # U5 reappears under the same id
 OUT=$("$SWEEP" restore --all --yes --project -workspace 2>&1)
 [ -f "$P/$U4.jsonl" ] && ok "restore --all brings the project back" || ko "restore --all brings the project back" "$OUT" "U4 back"
 [ "$(cat "$P/$U5.jsonl")" = '{"new":1}' ] && ok "…skipping an id already in /resume, untouched" || ko "…skipping an id already in /resume, untouched" "$(cat "$P/$U5.jsonl")" '{"new":1}'
-echo "$OUT" | grep -q "skipped 1" && ok "…and says so" || ko "…and says so" "$OUT" "skipped 1"
+grep -q "skipped 1" <<<"$OUT" && ok "…and says so" || ko "…and says so" "$OUT" "skipped 1"
 kept "restore --all leaves another project's archive" "$L/archive/projects/-other/66666666-6666-6666-6666-666666666666.tar.gz"
 OUT=$(setsid -w "$SWEEP" restore --all --project -other </dev/null 2>&1); RC=$?   # setsid: no controlling terminal, even when the suite runs in one
 [ "$RC" = 2 ] && kept "…and without --yes nor a terminal, asks and does nothing" "$L/archive/projects/-other/66666666-6666-6666-6666-666666666666.tar.gz" || ko "without --yes nor a terminal, refuse" "$RC" "2"
@@ -189,10 +190,10 @@ for i in $(seq 1 400); do printf '{"type":"user","message":{"content":"the same 
 printf '%s\n' '{"type":"ai-title","aiTitle":"Sub project chat"}' >> "$L/projects/$SL/$U7.jsonl"
 ancient "$L/projects/$SL"
 OUT=$("$SWEEP" 2>&1)
-echo "$OUT" | grep -qE "→ .*archived, .* gained" && ok "the report says what an archive gains" || ko "the report says what an archive gains" "$OUT" "X → Y archived, Z gained"
+grep -qE "→ .*archived, .* gained" <<<"$OUT" && ok "the report says what an archive gains" || ko "the report says what an archive gains" "$OUT" "X → Y archived, Z gained"
 "$SWEEP" --apply >/dev/null 2>&1
 LIST=$(cd "$PR/sub" && "$SWEEP" archived 2>&1)
-echo "$LIST" | grep -q "Sub project chat" && ok "from a subdirectory, the project is the parent Claude knows" || ko "from a subdirectory, the project is the parent Claude knows" "$LIST" "Sub project chat"
+grep -q "Sub project chat" <<<"$LIST" && ok "from a subdirectory, the project is the parent Claude knows" || ko "from a subdirectory, the project is the parent Claude knows" "$LIST" "Sub project chat"
 
 echo "-- arguments"
 "$SWEEP" --bogus >/dev/null 2>&1; [ $? = 2 ] && ok "unknown option → usage (2)" || ko "unknown option → usage (2)" "$?" "2"
