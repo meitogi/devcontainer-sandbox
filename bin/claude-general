@@ -1,0 +1,399 @@
+#!/usr/bin/env bash
+# claude-general — the general level shared by every devcontainer of one host.
+#
+# A named volume (compose: `claude-general:/opt/claude-general`) holds what is
+# true in every project: a CLAUDE.md, rules/, skills/, memory/. This command
+# plugs it into Claude Code's USER level, where imports and symlinks load with
+# no approval dialog:
+#
+#   ~/.claude/CLAUDE.md          a managed block importing CLAUDE.md and memory/MEMORY.md
+#   ~/.claude/rules/general      -> /opt/claude-general/rules
+#   ~/.claude/skills/<name>      -> /opt/claude-general/skills/<name>   (one per skill)
+#   ~/.claude/settings.json      permissions.additionalDirectories += the volume, where the project may write
+#
+#   claude-general boot            seed an empty volume, plug or unplug, commit leftovers (post-start.d/77)
+#   claude-general status          switch, mount, links, git state — read-only
+#   claude-general mode [rw|ro|off] show the switch and the real mount ; with a value, write it to .env
+#                                  (links follow at the next start, the mount at the next Rebuild Container)
+#   claude-general commit [--hook] commit the volume's changes ; push them to the mirror when one is set
+#   claude-general restore [SRC]   bring the volume to the mirror's (or SRC's) history
+#   claude-general unlink          remove everything `boot` plugged in
+#
+# The switch is CLAUDE_GENERAL=rw|ro|off in .devcontainer/.env, read from the
+# FILE (a Reopen is enough to unplug). Unset reads as `ro`: a project that said
+# nothing may read the general level, never write it. `devc initialize` derives
+# the mount from the same key (CLAUDE_GENERAL_MODE, CLAUDE_GENERAL_VOLUME), and
+# a mount only changes when the container is recreated — `boot` says so when
+# the two disagree.
+#
+# Nothing here may stop a boot: `boot` and `commit --hook` always exit 0, and a
+# missing piece is one `⚠` line with its repair.
+
+set -uo pipefail
+
+DIR="${CLAUDE_GENERAL_DIR:-/opt/claude-general}"
+BASE="${CLAUDE_GENERAL_BASE:-/opt/devcontainer/base/claude-general}"
+OVERLAY="${CLAUDE_GENERAL_OVERLAY:-/workspace/.devcontainer/claude-general}"
+CLAUDE_HOME="${DEVC_CLAUDE_HOME:-/home/node/.claude}"
+ENV_FILE="${DEVC_ENV_FILE:-/workspace/.devcontainer/.env}"
+BEGIN='<!-- claude-general:begin — written by `claude-general boot`, edits inside are overwritten -->'
+END='<!-- claude-general:end -->'
+
+# The last active KEY=value line of .env, quotes and trailing blanks dropped.
+env_val() {
+  sed -n "s/^$1=//p" "$ENV_FILE" 2>/dev/null | tail -n 1 | sed -E 's/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/'
+}
+
+switch() {
+  local v; v="$(env_val CLAUDE_GENERAL)"
+  case "$v" in rw|ro|off) printf '%s' "$v" ;; '') printf 'ro' ;; *) printf 'invalid:%s' "$v" ;; esac
+}
+
+# A volume, not the image's own directory: written there, a memory would live
+# in the container layer and vanish at the next recreate without a word.
+# CLAUDE_GENERAL_MOUNTED=0|1 forces the answer (the tests have no mount).
+mounted() {
+  case "${CLAUDE_GENERAL_MOUNTED:-}" in 1) return 0 ;; 0) return 1 ;; esac
+  awk -v d="$DIR" '$2 == d { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null
+}
+
+writable() { [ -d "$DIR" ] && touch "$DIR/.w.$$" 2>/dev/null && rm -f "$DIR/.w.$$"; }
+
+mirror() {
+  local m; m="$(env_val CLAUDE_GENERAL_MIRROR)"
+  [ -n "$m" ] || return 0
+  case "$m" in /*) printf '%s' "$m" ;; *) printf '%s/%s' "$(dirname "$ENV_FILE")" "$m" ;; esac
+}
+
+g() { git -C "$DIR" -c user.name="${GIT_AUTHOR_NAME:-$(git config user.name 2>/dev/null || echo claude-general)}" \
+          -c user.email="${GIT_AUTHOR_EMAIL:-$(git config user.email 2>/dev/null || echo claude-general@localhost)}" "$@"; }
+
+# --- unplug ----------------------------------------------------------------
+# Only what points into the volume is removed: a personal skill or rule of the
+# same name is somebody's work, not ours.
+points_in() { [ -L "$1" ] && case "$(readlink "$1")" in "$DIR"/*) return 0 ;; esac; return 1; }
+
+strip_block() {
+  local f="$CLAUDE_HOME/CLAUDE.md"
+  [ -f "$f" ] && grep -qF 'claude-general:begin' "$f" || return 0
+  awk '/claude-general:begin/ { skip = 1 } !skip { print } /claude-general:end/ { skip = 0 }' "$f" > "$f.tmp.$$" \
+    && mv "$f.tmp.$$" "$f"
+  # A file we created and emptied is ours to remove.
+  [ -s "$f" ] && grep -q '[^[:space:]]' "$f" || rm -f "$f"
+}
+
+unlink_all() {
+  local l
+  strip_block
+  points_in "$CLAUDE_HOME/rules/general" && rm -f "$CLAUDE_HOME/rules/general"
+  for l in "$CLAUDE_HOME"/skills/*; do points_in "$l" && rm -f "$l"; done
+  grant remove
+  return 0
+}
+
+# --- plug ------------------------------------------------------------------
+link_all() {
+  local f="$CLAUDE_HOME/CLAUDE.md" s name n=0 shadowed=""
+  mkdir -p "$CLAUDE_HOME/rules" "$CLAUDE_HOME/skills"
+
+  strip_block
+  {
+    [ -f "$f" ] && cat "$f"
+    printf '%s\n' "$BEGIN"
+    [ -f "$DIR/CLAUDE.md" ] && printf '@%s\n' "$DIR/CLAUDE.md"
+    [ -f "$DIR/memory/MEMORY.md" ] && printf '@%s\n' "$DIR/memory/MEMORY.md"
+    printf '%s\n' "$END"
+  } > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+
+  if [ -d "$DIR/rules" ]; then
+    if [ -e "$CLAUDE_HOME/rules/general" ] && ! [ -L "$CLAUDE_HOME/rules/general" ]; then
+      echo "⚠ claude-general: $CLAUDE_HOME/rules/general is a real directory — the volume's rules are not linked."
+      echo "    Move its files into $DIR/rules/, remove it, then: claude-general boot"
+    else
+      ln -sfn "$DIR/rules" "$CLAUDE_HOME/rules/general"
+    fi
+  fi
+
+  for l in "$CLAUDE_HOME"/skills/*; do     # a skill removed from the volume
+    points_in "$l" && [ ! -e "$l" ] && rm -f "$l"
+  done
+  for s in "$DIR"/skills/*/SKILL.md; do
+    [ -f "$s" ] || continue
+    name="$(basename "$(dirname "$s")")"
+    # `synced` is Claude Code's own folder for claude.ai skills.
+    [ "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" = synced ] && continue
+    if [ -e "$CLAUDE_HOME/skills/$name" ] && ! [ -L "$CLAUDE_HOME/skills/$name" ]; then
+      shadowed="$shadowed $name"; continue
+    fi
+    ln -sfn "$DIR/skills/$name" "$CLAUDE_HOME/skills/$name" && n=$((n + 1))
+  done
+  if [ -n "$shadowed" ]; then
+    echo "⚠ claude-general: a personal skill of the same name wins over the volume's:$shadowed"
+    echo "    Remove $CLAUDE_HOME/skills/<name> once the volume's copy is the one you want."
+  fi
+  LINKED_SKILLS=$n
+}
+
+# --- the right to write ----------------------------------------------------
+# The volume is outside every project's working directory, so a write to it is
+# refused (headless) or asked about (interactive) each time. Where the project
+# may write, the volume is listed in the user settings' additionalDirectories ;
+# everywhere else our entry is withdrawn. Measured on 2.1.322: the grant is by
+# path, so a write has to name /opt/claude-general/… itself — the same file
+# reached through ~/.claude/rules/general is still refused.
+grant() {   # grant add|remove
+  local settings="$CLAUDE_HOME/settings.json"
+  [ -f "$settings" ] || { [ "$1" = add ] && echo '{}' > "$settings" || return 0; }
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$settings" "$DIR" "$1" <<'PY' || echo "⚠ claude-general: $settings unreadable — the right to write $DIR was not $1ed"
+import json, os, sys
+path, target, action = sys.argv[1:4]
+with open(path, encoding='utf-8') as f:
+    data = json.load(f)
+if not isinstance(data, dict):
+    raise SystemExit(1)
+perms = data.get('permissions') if isinstance(data.get('permissions'), dict) else {}
+dirs = [d for d in perms.get('additionalDirectories') or [] if isinstance(d, str)]
+want = dirs + [target] if action == 'add' and target not in dirs else [d for d in dirs if action == 'add' or d != target]
+if want != dirs:
+    if want:
+        perms['additionalDirectories'] = want
+    else:
+        perms.pop('additionalDirectories', None)
+    if perms:
+        data['permissions'] = perms
+    else:
+        data.pop('permissions', None)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+PY
+}
+
+# --- seed ------------------------------------------------------------------
+# An empty volume only, and never over a file: the image's neutral skeleton
+# first, then what the project stages for a first boot. Docker already copies
+# the skeleton into a volume it creates (the image holds it at the mount
+# point, read-only mounts included) ; this covers a volume created by hand.
+#
+# "Never seeded" is the absence of the volume's git repository, not of
+# CLAUDE.md: Docker fills a volume it creates with the skeleton (CLAUDE.md
+# included) and the first rw boot is what makes the repository. So the
+# project's staged content goes in first and wins over the skeleton's files;
+# the skeleton then fills only what the project did not stage.
+seed() {
+  local seeded=""
+  [ -d "$DIR/.git" ] && return 0
+  [ -d "$OVERLAY" ] && cp -R "$OVERLAY"/. "$DIR"/ 2>/dev/null && seeded=" (with $OVERLAY)"
+  [ -d "$BASE" ] && cp -Rn "$BASE"/. "$DIR"/ 2>/dev/null
+  [ -f "$DIR/CLAUDE.md" ] && echo "✓ claude-general: new volume seeded$seeded"
+  return 0
+}
+
+# --- scope guard -----------------------------------------------------------
+# The scope-guard skill refuses a write to the general level that names a
+# project. It knows the names as hashes kept in the volume, and every project
+# that may write adds its own at start — so a project with no sibling folders
+# still knows the others'. Absent skill: nothing to do, and nothing said.
+sync_names() {
+  local guard="${CLAUDE_GENERAL_SCOPE_GUARD:-}" d
+  if [ -z "$guard" ]; then
+    for d in "${DEVC_BASE_SKILLS:-/opt/devcontainer/base/skills}" "${DEVC_EXT_SKILLS:-/opt/devcontainer/ext/skills}" \
+             "${DEVC_OVERLAY_SKILLS:-/workspace/.devcontainer/skills}"; do
+      [ -f "$d/scope-guard/scope-guard.mjs" ] && guard="$d/scope-guard/scope-guard.mjs"
+    done
+  fi
+  [ -n "$guard" ] && [ -f "$guard" ] && command -v node >/dev/null 2>&1 || return 0
+  SCOPE_GUARD_ROOT="$DIR" node "$guard" --sync-names >/dev/null 2>&1 \
+    || echo "⚠ claude-general: scope-guard --sync-names failed — the guard may not know this project's names (node $guard --sync-names)"
+}
+
+# --- git -------------------------------------------------------------------
+commit() {   # commit [quiet]
+  local quiet="${1:-}" n m
+  [ -d "$DIR/.git" ] || g init -q -b main 2>/dev/null || g init -q || return 1
+  g add -A 2>/dev/null || return 1
+  if ! g diff --cached --quiet 2>/dev/null; then
+    n="$(g diff --cached --name-only | wc -l | tr -d ' ')"
+    g commit -q -m "general: $n file(s) from ${DC_PROJECT:-$(hostname)}" \
+             -m "$(g diff --cached --name-status | sed -n '1,20p')" || return 1
+    [ -n "$quiet" ] || echo "✓ claude-general: $n file(s) committed"
+  fi
+  m="$(mirror)"; [ -n "$m" ] || return 0
+  g rev-parse -q --verify HEAD >/dev/null 2>&1 || return 0
+  if [ ! -d "$m/.git" ]; then
+    mkdir -p "$(dirname "$m")" && git clone -q "$DIR" "$m" 2>/dev/null \
+      && git -C "$m" config receive.denyCurrentBranch updateInstead \
+      && { [ -n "$quiet" ] || echo "✓ claude-general: mirror created at $m — add its private remote and push from there"; }
+    return 0
+  fi
+  git -C "$m" config receive.denyCurrentBranch updateInstead 2>/dev/null
+  if ! g push -q "$m" "HEAD:$(git -C "$m" symbolic-ref -q --short HEAD || echo main)" 2>/dev/null; then
+    echo "⚠ claude-general: the mirror ($m) has commits this volume lacks, or local edits — not pushed."
+    echo "    Bring them in first: claude-general restore"
+  fi
+}
+
+restore() {
+  local src="${1:-$(mirror)}" backup
+  [ -n "$src" ] || { echo "✗ claude-general restore: no source — pass a clone or a bundle, or set CLAUDE_GENERAL_MIRROR in .env" >&2; return 1; }
+  [ -e "$src" ] || { echo "✗ claude-general restore: $src not found" >&2; return 1; }
+  mounted || { echo "✗ claude-general restore: no volume mounted at $DIR" >&2; return 1; }
+  writable || { echo "✗ claude-general restore: $DIR is read-only here — run it in a project with CLAUDE_GENERAL=rw" >&2; return 1; }
+  commit quiet || true
+  if g rev-parse -q --verify HEAD >/dev/null 2>&1 && g pull -q --ff-only "$src" 2>/dev/null; then
+    echo "✓ claude-general: up to date with $src ($(g rev-parse --short HEAD))"; return 0
+  fi
+  # Histories differ (a fresh skeleton against a real history, or two machines
+  # that both moved). What is here is archived whole before it is replaced.
+  backup="$CLAUDE_HOME/backups/claude-general-$(date -u +%Y%m%dT%H%M%SZ).tgz"
+  mkdir -p "$(dirname "$backup")" && tar -czf "$backup" -C "$DIR" . || { echo "✗ claude-general restore: could not archive $DIR — nothing changed" >&2; return 1; }
+  g fetch -q "$src" 2>/dev/null || g fetch -q "$src" HEAD || { echo "✗ claude-general restore: $src is not a git source" >&2; return 1; }
+  g reset -q --hard FETCH_HEAD && g clean -qfd
+  echo "✓ claude-general: replaced by $src ($(g rev-parse --short HEAD)) — what was here: $backup"
+}
+
+# --- commands --------------------------------------------------------------
+boot() {
+  local sw; sw="$(switch)"
+  case "$sw" in invalid:*)
+    echo "⚠ claude-general: CLAUDE_GENERAL=${sw#invalid:} is not rw, ro or off — read as off."
+    sw=off ;;
+  esac
+  if [ "$sw" = off ]; then
+    unlink_all; echo "claude-general: off (CLAUDE_GENERAL=off in .env)"; return 0
+  fi
+  if ! mounted; then
+    unlink_all
+    if [ -n "$(env_val CLAUDE_GENERAL)" ]; then
+      echo "⚠ claude-general: CLAUDE_GENERAL=$sw but no volume is mounted at $DIR — nothing general is loaded."
+      echo "    Add the mount to .devcontainer/docker-compose.yml (docs/how-to/share-the-general-level.md), then Rebuild Container."
+    else
+      echo "claude-general: no volume mounted at $DIR — skipped"
+    fi
+    return 0
+  fi
+  if writable; then
+    if [ "$sw" = ro ]; then
+      echo "⚠ claude-general: CLAUDE_GENERAL=ro but the volume is mounted writable."
+      echo "    Rebuild Container so the mount follows .env (devc initialize sets CLAUDE_GENERAL_MODE=ro)."
+    else
+      seed; sync_names; commit quiet || echo "⚠ claude-general: could not commit the volume's changes (git -C $DIR status)"
+    fi
+  elif [ "$sw" = rw ]; then
+    echo "⚠ claude-general: CLAUDE_GENERAL=rw but the volume is mounted read-only — nothing can be written."
+    echo "    Rebuild Container so the mount follows .env (devc initialize sets CLAUDE_GENERAL_MODE=rw)."
+  fi
+  if [ ! -f "$DIR/CLAUDE.md" ]; then
+    unlink_all
+    echo "⚠ claude-general: the volume is empty and read-only here — nothing general is loaded."
+    echo "    Open once a project with CLAUDE_GENERAL=rw, or run there: claude-general restore"
+    return 0
+  fi
+  LINKED_SKILLS=0
+  link_all
+  if [ "$sw" = rw ] && writable; then grant add; else grant remove; fi
+  echo "✓ claude-general: $sw — CLAUDE.md, rules, $LINKED_SKILLS skill(s) linked into $CLAUDE_HOME"
+}
+
+# --- the switch, by command ------------------------------------------------
+# KEY=value in .env: the first active line is replaced in place, later active
+# duplicates dropped (env_val reads the last one), appended when absent.
+# Comments and every other line are kept as they are.
+set_env() {   # set_env KEY VALUE   (VALUE empty: remove the active lines)
+  local tmp="$ENV_FILE.tmp.$$"
+  [ -f "$ENV_FILE" ] || : > "$ENV_FILE" || return 1
+  awk -v k="$1" -v v="$2" '
+    index($0, k "=") == 1 { if (!done && v != "") print k "=" v; done = 1; next }
+    { print }
+    END { if (!done && v != "") print k "=" v }' "$ENV_FILE" > "$tmp" && mv "$tmp" "$ENV_FILE"
+}
+
+# The mount mode Docker actually applied, and whether the compose file spells
+# it literally (then no .env line can change it).
+mount_state() {
+  if ! mounted; then printf 'none'; elif writable; then printf 'writable'; else printf 'read-only'; fi
+}
+literal_mode() {
+  local f="${CLAUDE_GENERAL_COMPOSE:-$(dirname "$ENV_FILE")/docker-compose.yml}"
+  sed -n "s#^[[:space:]]*-[[:space:]]*claude-general:$DIR:\(r[ow]\)[[:space:]]*\$#\1#p" "$f" 2>/dev/null | tail -n 1
+}
+
+# mode            show the switch, the real mount, and whether they agree
+# mode rw|ro|off  write the switch and the two variables the mount reads —
+#                 the same ones `devc initialize` (cli >= 0.17) derives, so an
+#                 older CLI follows too. Links follow at the next start; the
+#                 mount mode only at the next Rebuild Container.
+mode() {
+  local want="${1:-}" sw ms lit project
+  sw="$(switch)"; ms="$(mount_state)"; lit="$(literal_mode)"
+  if [ -z "$want" ]; then
+    echo "switch   CLAUDE_GENERAL=$sw$([ -n "$(env_val CLAUDE_GENERAL)" ] || echo ' (unset, read as ro)')  — $ENV_FILE"
+    echo "mount    $ms$([ -n "$lit" ] && echo " — the compose file fixes it to :$lit, .env cannot change it")"
+    case "$sw:$ms" in
+      rw:writable|ro:read-only|off:none|off:read-only|invalid:*:*) ;;
+      *:none) echo "⚠ no volume is mounted: add the compose lines, then Rebuild Container." ;;
+      *) echo "⚠ the mount does not follow the switch yet: it changes at the next Rebuild Container." ;;
+    esac
+    echo "change   wtf general mode rw|ro|off"
+    return 0
+  fi
+  case "$want" in rw|ro|off) ;; *) echo "✗ claude-general mode: $want is not rw, ro or off" >&2; return 2 ;; esac
+  if [ -e "$ENV_FILE" ]; then [ -w "$ENV_FILE" ]; else [ -w "$(dirname "$ENV_FILE")" ]; fi \
+    || { echo "✗ claude-general mode: $ENV_FILE is not writable" >&2; return 1; }
+  project="$(env_val DC_PROJECT)"; project="${project:-${DC_PROJECT:-}}"
+  set_env CLAUDE_GENERAL "$want" || { echo "✗ claude-general mode: could not write $ENV_FILE" >&2; return 1; }
+  set_env CLAUDE_GENERAL_MODE "$([ "$want" = rw ] && echo rw || echo ro)"
+  if [ "$want" = off ] && [ -n "$project" ]; then
+    set_env CLAUDE_GENERAL_VOLUME "claude-general-off-$project"
+  elif [ "$want" != off ] && [ "$(env_val CLAUDE_GENERAL_VOLUME)" = "claude-general-off-$project" ]; then
+    set_env CLAUDE_GENERAL_VOLUME ""
+  fi
+  echo "✓ claude-general: CLAUDE_GENERAL=$want written to $ENV_FILE (was $sw)"
+  echo "    Links and the right to write: at the next start (Reopen), or now: claude-general boot"
+  if [ -n "$lit" ]; then
+    echo "    Mount: the compose file fixes it to :$lit — .env does not change it; edit that line to change it."
+  else
+    echo "    Mount mode: fixed when the container is created — it becomes $([ "$want" = rw ] && echo writable || echo read-only) at the next Rebuild Container (now: $ms)."
+  fi
+  [ "$want" = off ] && [ -z "$project" ] && echo "    DC_PROJECT unknown here: devc initialize sets CLAUDE_GENERAL_VOLUME for off on the host."
+  return 0
+}
+
+status() {
+  local sw l; sw="$(switch)"
+  echo "switch   CLAUDE_GENERAL=${sw} ($ENV_FILE$([ -n "$(env_val CLAUDE_GENERAL)" ] || echo ' — unset, read as ro'))"
+  if mounted; then echo "volume   $DIR mounted, $(writable && echo writable || echo read-only)"
+  else echo "volume   none mounted at $DIR"; fi
+  echo "import   $(grep -c '^@' "$CLAUDE_HOME/CLAUDE.md" 2>/dev/null || echo 0) line(s) in $CLAUDE_HOME/CLAUDE.md"
+  echo "rules    $(points_in "$CLAUDE_HOME/rules/general" && echo "linked ($(find "$DIR/rules" -name '*.md' 2>/dev/null | wc -l | tr -d ' ') file(s))" || echo 'not linked')"
+  printf 'skills  '
+  for l in "$CLAUDE_HOME"/skills/*; do points_in "$l" && printf ' %s' "$(basename "$l")"; done; echo
+  echo "memory   $(find "$DIR/memory" -name '*.md' ! -name MEMORY.md 2>/dev/null | wc -l | tr -d ' ') file(s), index $(wc -c < "$DIR/memory/MEMORY.md" 2>/dev/null | tr -d ' ' || echo 0) bytes"
+  if [ -d "$DIR/.git" ]; then
+    echo "git      $(g rev-list --count HEAD 2>/dev/null || echo 0) commit(s), $(g status --porcelain 2>/dev/null | wc -l | tr -d ' ') uncommitted, last $(g log -1 --format='%h %cI' 2>/dev/null || echo none)"
+  else echo "git      not a repository yet"; fi
+  l="$(mirror)"
+  if [ -z "$l" ]; then echo "mirror   none (CLAUDE_GENERAL_MIRROR unset) — the history lives in the volume only"
+  elif [ -d "$l/.git" ]; then echo "mirror   $l, $(git -C "$l" rev-list --count HEAD 2>/dev/null || echo 0) commit(s), $(git -C "$l" log --branches --not --remotes --oneline 2>/dev/null | wc -l | tr -d ' ') not pushed to a remote"
+  else echo "mirror   $l (not created yet — the next commit creates it)"; fi
+}
+
+case "${1:-}" in
+  boot)    boot || true; exit 0 ;;
+  status)  status ;;
+  mode)    mode "${2:-}"; exit $? ;;
+  unlink)  unlink_all; echo "✓ claude-general: unlinked" ;;
+  restore) restore "${2:-}" ;;
+  commit)
+    if [ "${2:-}" = --hook ]; then
+      # A Claude Code hook: silent, never failing, and only where writing is the deal.
+      [ "$(switch)" = rw ] && mounted && writable && commit quiet >/dev/null 2>&1
+      exit 0
+    fi
+    mounted || { echo "✗ claude-general commit: no volume mounted at $DIR" >&2; exit 1; }
+    writable || { echo "✗ claude-general commit: $DIR is read-only here" >&2; exit 1; }
+    commit ;;
+  *) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

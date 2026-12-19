@@ -1,0 +1,24 @@
+{
+	"PreToolUse": [
+		{
+			"matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+			"hooks": [
+				{
+					"type": "command",
+					"command": "node /workspace/.devcontainer/skills/scope-guard/scope-guard.mjs"
+				}
+			]
+		}
+	],
+	"SessionStart": [
+		{
+			"matcher": "startup",
+			"hooks": [
+				{
+					"type": "command",
+					"command": "node /workspace/.devcontainer/skills/scope-guard/memory-sort.mjs --due"
+				}
+			]
+		}
+	]
+}

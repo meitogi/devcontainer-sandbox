@@ -1,16 +1,5 @@
 ---
-description: |
-  Generate an .excalidraw file (Excalidraw v2 JSON) from an NL description, an
-  ASCII sketch, or a node/edge structure. Writes the file at the path requested
-  by the user via the Write tool. Renders it to SVG + PNG headlessly on request,
-  via the bundled scripts/export.mjs — no Excalidraw app needed.
-
-  Auto-trigger : "fais-moi un diagramme excalidraw", "génère un .excalidraw",
-  "draw this as excalidraw", "schéma excalidraw de X", "convertis ce Mermaid
-  en .excalidraw", "diagramme d'architecture excalidraw", "turn this ASCII
-  into excalidraw", "exporte ce diagramme en png", "rends-moi le svg",
-  "export the diagram", "génère l'image du diagramme", "convertis ce
-  .excalidraw en png".
+description: 'Write an .excalidraw (v2 JSON) from a description, ASCII sketch, Mermaid or node/edge list, and render it to SVG/PNG headlessly. Triggers : "diagramme excalidraw", "génère un .excalidraw", "draw this as excalidraw", "convertis ce Mermaid", "exporte ce diagramme en png", "rends-moi le svg".'
 argument-hint: "<description | ASCII | Mermaid> → <path/out>.excalidraw"
 ---
 

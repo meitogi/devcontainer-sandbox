@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# claude-memory — Claude Code's auto memory in a volume of its own.
+#
+# By default a project's auto memory sits in ~/.claude/projects/<slug>/memory/,
+# next to the session transcripts. With a volume mounted at /opt/claude-memory
+# (compose: `claude-memory:/opt/claude-memory`, one per devcontainer), each git
+# repository of the workspace gets its own directory there:
+#
+#   /workspace              -> /opt/claude-memory/_root/
+#   /workspace/apps/site    -> /opt/claude-memory/apps/site/
+#
+# through `autoMemoryDirectory` in the repository's own, untracked
+# .claude/settings.local.json — the setting takes one path, so it has to sit in
+# a per-project settings file, and the local one is read from the repository
+# root whatever the starting directory. The volume is a git repository: one
+# file per memory, so two machines merge without conflict.
+#
+#   claude-memory boot            link the workspace root and every repository that already has memories (post-start.d/78)
+#   claude-memory link [DIR]      link one repository (default: the current one)
+#   claude-memory status          each linked repository, its directory, its count — read-only
+#   claude-memory commit [--hook] commit the volume's changes
+#
+# Linking COPIES what the default directory held and leaves the original in
+# place, so nothing is lost and removing the setting brings the old state back.
+# `boot` and `commit --hook` always exit 0.
+
+set -uo pipefail
+
+DIR="${CLAUDE_MEMORY_DIR:-/opt/claude-memory}"
+WS="${CLAUDE_MEMORY_WORKSPACE:-/workspace}"
+CLAUDE_HOME="${DEVC_CLAUDE_HOME:-/home/node/.claude}"
+
+mounted() {
+  case "${CLAUDE_MEMORY_MOUNTED:-}" in 1) return 0 ;; 0) return 1 ;; esac
+  awk -v d="$DIR" '$2 == d { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null
+}
+
+g() { git -C "$DIR" -c user.name="${GIT_AUTHOR_NAME:-$(git config user.name 2>/dev/null || echo claude-memory)}" \
+          -c user.email="${GIT_AUTHOR_EMAIL:-$(git config user.email 2>/dev/null || echo claude-memory@localhost)}" "$@"; }
+
+# Claude Code's project slug: every character that is not a letter or a digit
+# becomes `-` (/workspace/apps/my.site -> -workspace-apps-my-site).
+slug() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
+
+target_of() {   # the volume directory of a repository root
+  local repo="$1"
+  if [ "$repo" = "$WS" ]; then printf '%s/_root' "$DIR"; else printf '%s/%s' "$DIR" "${repo#"$WS"/}"; fi
+}
+
+link_one() {   # link_one <repo-root>
+  local repo="$1" target old settings n=0
+  case "$repo" in "$WS"|"$WS"/*) ;; *) echo "⚠ claude-memory: $repo is outside $WS — skipped"; return 0 ;; esac
+  target="$(target_of "$repo")"
+  settings="$repo/.claude/settings.local.json"
+  # A tracked file is the repository's, not the user's: Claude Code would hold
+  # its autoMemoryDirectory behind the trust step, and we would dirty the tree.
+  if git -C "$repo" ls-files --error-unmatch .claude/settings.local.json >/dev/null 2>&1; then
+    echo "⚠ claude-memory: ${settings#"$WS"/} is tracked by git — not linked (untrack it, then: claude-memory link $repo)"
+    return 0
+  fi
+  mkdir -p "$target" "$repo/.claude" || return 0
+  old="$CLAUDE_HOME/projects/$(slug "$repo")/memory"
+  if [ -d "$old" ] && [ ! -f "$target/MEMORY.md" ]; then
+    n="$(find "$old" -type f | wc -l | tr -d ' ')"
+    [ "$n" -gt 0 ] && cp -Rn "$old"/. "$target"/
+  fi
+  python3 - "$settings" "$target" <<'PY' || { echo "⚠ claude-memory: ${settings} is not valid JSON — not linked"; return 0; }
+import json, os, sys
+path, target = sys.argv[1], sys.argv[2]
+data = {}
+if os.path.exists(path):
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise SystemExit(1)
+if data.get('autoMemoryDirectory') != target:
+    data['autoMemoryDirectory'] = target
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write('\n')
+    os.replace(tmp, path)
+PY
+  # Claude Code ignores this file globally the first time IT writes it ; a file
+  # we created has to be kept out of the repository's status by us.
+  if [ -d "$repo/.git" ] && ! git -C "$repo" check-ignore -q .claude/settings.local.json 2>/dev/null; then
+    mkdir -p "$repo/.git/info" && echo '.claude/settings.local.json' >> "$repo/.git/info/exclude"
+  fi
+  if [ "$n" -gt 0 ]; then echo "✓ claude-memory: ${repo} -> ${target} ($n file(s) copied from ${old})"
+  else echo "  claude-memory: ${repo} -> ${target}"; fi
+}
+
+# The repositories that already have memories in the default place. The slug
+# loses the separators, so the path is found by walking the workspace: at each
+# level, the entries whose own slug is a prefix of what is left.
+repos_with_memory() {
+  python3 - "$CLAUDE_HOME/projects" "$WS" <<'PY'
+import os, re, sys
+projects, ws = sys.argv[1], sys.argv[2]
+slug = lambda s: re.sub(r'[^A-Za-z0-9]', '-', s)
+def resolve(base, rest, depth=0):
+    if rest == '':
+        return base
+    if not rest.startswith('-') or depth > 4:
+        return None
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return None
+    for name in names:
+        s = slug(name)
+        if rest[1:] == s or rest[1:].startswith(s + '-'):
+            p = os.path.join(base, name)
+            if os.path.isdir(p) and not os.path.islink(p):
+                found = resolve(p, rest[1 + len(s):], depth + 1)
+                if found:
+                    return found
+    return None
+root = slug(ws)
+try:
+    entries = sorted(os.listdir(projects))
+except OSError:
+    entries = []
+for entry in entries:
+    mem = os.path.join(projects, entry, 'memory')
+    if entry == root or not entry.startswith(root + '-') or not os.path.isdir(mem):
+        continue
+    if not any(files for _, _, files in os.walk(mem)):
+        continue
+    path = resolve(ws, entry[len(root):])
+    if path and os.path.exists(os.path.join(path, '.git')):
+        print(path)
+PY
+}
+
+commit() {   # commit [quiet]
+  local quiet="${1:-}" n
+  [ -d "$DIR/.git" ] || g init -q -b main 2>/dev/null || g init -q || return 1
+  g add -A 2>/dev/null || return 1
+  g diff --cached --quiet 2>/dev/null && return 0
+  n="$(g diff --cached --name-only | wc -l | tr -d ' ')"
+  g commit -q -m "memory: $n file(s) from ${DC_PROJECT:-$(hostname)}" \
+           -m "$(g diff --cached --name-status | sed -n '1,20p')" || return 1
+  [ -n "$quiet" ] || echo "✓ claude-memory: $n file(s) committed"
+}
+
+boot() {
+  local repo
+  if ! mounted; then echo "claude-memory: no volume mounted at $DIR — auto memory stays in $CLAUDE_HOME/projects"; return 0; fi
+  if ! { touch "$DIR/.w.$$" 2>/dev/null && rm -f "$DIR/.w.$$"; }; then
+    echo "⚠ claude-memory: $DIR is not writable — auto memory stays in $CLAUDE_HOME/projects"; return 0
+  fi
+  [ -d "$WS/.git" ] && link_one "$WS"
+  while IFS= read -r repo; do [ -n "$repo" ] && link_one "$repo"; done < <(repos_with_memory)
+  commit quiet || echo "⚠ claude-memory: could not commit the volume's changes (git -C $DIR status)"
+  echo "✓ claude-memory: $(find "$DIR" -name MEMORY.md -not -path '*/.git/*' 2>/dev/null | wc -l | tr -d ' ') project(s) in $DIR"
+}
+
+status() {
+  local f
+  if mounted; then echo "volume   $DIR mounted"; else echo "volume   none mounted at $DIR"; fi
+  find "$DIR" -name MEMORY.md -not -path '*/.git/*' 2>/dev/null | sort | while IFS= read -r f; do
+    f="$(dirname "$f")"
+    printf '  %-40s %3s file(s), index %s bytes\n' "${f#"$DIR"/}" \
+      "$(find "$f" -maxdepth 1 -name '*.md' ! -name MEMORY.md | wc -l | tr -d ' ')" "$(wc -c < "$f/MEMORY.md" | tr -d ' ')"
+  done
+  if [ -d "$DIR/.git" ]; then
+    echo "git      $(g rev-list --count HEAD 2>/dev/null || echo 0) commit(s), $(g status --porcelain 2>/dev/null | wc -l | tr -d ' ') uncommitted"
+  else echo "git      not a repository yet"; fi
+}
+
+case "${1:-}" in
+  boot)   boot || true; exit 0 ;;
+  status) status ;;
+  link)
+    mounted || { echo "✗ claude-memory link: no volume mounted at $DIR" >&2; exit 1; }
+    repo="$(git -C "${2:-$PWD}" rev-parse --show-toplevel 2>/dev/null)" || { echo "✗ claude-memory link: ${2:-$PWD} is not in a git repository" >&2; exit 1; }
+    link_one "$repo" ;;
+  commit)
+    if [ "${2:-}" = --hook ]; then mounted && commit quiet >/dev/null 2>&1; exit 0; fi
+    mounted || { echo "✗ claude-memory commit: no volume mounted at $DIR" >&2; exit 1; }
+    commit ;;
+  *) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

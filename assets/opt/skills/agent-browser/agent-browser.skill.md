@@ -1,19 +1,5 @@
 ---
-description: |
-  The agent's own browser — a dedicated Chromium on the host's GPU (macOS
-  LaunchAgent, full frame rate) or, failing that, a headless Mesa Chromium in a
-  sidecar container, both driven over CDP from the devcontainer through
-  `agent-browser`. Read this before opening the project's page in a browser you
-  drive yourself, before any frame-rate or video measurement, and whenever
-  `agent-browser` or the visual-loop scripts exit 3.
-
-  Auto-trigger : "open the game in the agent browser", "agent-browser up",
-  "drive my own browser", "full frame rate", "the host browser does not
-  answer", "install the agent browser", "the sidecar browser", "which browser
-  am I driving", "CDP endpoint of the agent browser", "hand me the browser",
-  "let me sign in in the agent browser", "show me in the browser", "I need to
-  log in to <site> for the agent", "a captcha / a Cloudflare challenge in the
-  agent browser", "ouvre-moi la fenêtre du navigateur".
+description: 'The agent''s own Chromium (host GPU, or headless sidecar), driven over CDP by `agent-browser`. Read before opening a page in a browser you drive, before frame-rate/video measurement, or when agent-browser / visual-loop exits 3. Triggers : "agent-browser up", "open the game in the agent browser", "full frame rate", "the sidecar browser", "hand me the browser", "let me sign in", "captcha in the agent browser", "ouvre-moi la fenêtre du navigateur".'
 argument-hint: "[-i <instance>] [up <url> | down | status | env | handoff [url] --say … | handback]"
 ---
 
@@ -66,6 +52,24 @@ is keyed by the endpoint resolved, so the agent browser and the human's
 browser have independent locks (**exit 10** = another session holds *this*
 browser ; wait and re-run). **Exit 9** (tab not frontmost) does not happen
 headless ; windowed, keep the window unminimised.
+
+**« stopped » is not « absent ».** When `agent-browser status` says the host
+side is stopped but the supervisor is installed and loaded (heartbeat 0s),
+Chromium was only turned off by the idle watchdog (`AGENT_BROWSER_IDLE_S`) :
+run `agent-browser up <url>` from the container, the bridge answers a few
+seconds later. Only a supervisor that is not installed / not loaded (no
+heartbeat) needs the Mac's Terminal — never send the user to the Mac for a
+sleeping browser.
+
+**Never steal the user's focus.** A browser driven for tests stays headless /
+in the background : the user works on the same Mac while suites run. When the
+image does not ship the agent browser yet, say so up front ; the local route is
+`wtf base dev` on the Mac (builds `devcontainer-sandbox:dev`), Rebuild
+Container, `host-agent.sh install` — never wait for a published tag.
+
+**Before `up`, `agent-browser status`** : a URL that is not yours is another
+session's tab ; then queue behind the lock instead of `up` (`up` takes no
+visual-loop lock).
 
 **Play it** — `e2e.mjs` with a suite declaring `meta.player` : keyboard,
 virtual gamepads, shots, video with sound, fps, a proofs folder per run.

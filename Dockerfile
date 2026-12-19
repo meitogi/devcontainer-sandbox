@@ -9,7 +9,8 @@
 #
 # Layout contract (consumed by project containers) :
 #   /usr/local/bin/            — bin/ (dispatcher, firewall toolchain)
-#   /opt/devcontainer/base/    — assets/opt/ (hooks, skills, knowledge, zshrc)
+#   /opt/devcontainer/base/    — assets/opt/ (hooks, skills, knowledge, zshrc,
+#                                claude-general = the general level's skeleton)
 #   /etc/devcontainer-firewall — assets/etc-firewall/ (bake inputs, root-only)
 # -----------------------------------------------
 FROM node:24-bookworm-slim
@@ -520,6 +521,11 @@ COPY bin/vscode-logs-mirror /usr/local/bin/vscode-logs-mirror
 # post-start.d/87 starts it when LL_ROUTER=1: one ANTHROPIC_BASE_URL for Claude
 # and Ollama models. Inert otherwise.
 COPY bin/ll-router          /usr/local/bin/ll-router
+# The two memory volumes (post-start.d/77 and 78): the general level shared by
+# every devcontainer of a host, and this devcontainer's own auto memory. Inert
+# without their mounts.
+COPY bin/claude-general     /usr/local/bin/claude-general
+COPY bin/claude-memory      /usr/local/bin/claude-memory
 # visual-loop's scripts need sharp, and a baked skill cannot install it at boot:
 # the firewall allows registry.npmjs.org on a fixed path set only, and /opt is
 # root-owned with nowhere for a node user to write. This implements the rule
@@ -560,7 +566,9 @@ RUN chmod +x /usr/local/bin/devc-hook \
              /usr/local/bin/install-extensions \
              /usr/local/bin/session-hibernate \
              /usr/local/bin/vscode-logs-mirror \
-             /usr/local/bin/ll-router && \
+             /usr/local/bin/ll-router \
+             /usr/local/bin/claude-general \
+             /usr/local/bin/claude-memory && \
     chown root:root /usr/local/bin/devc-hook \
                     /usr/local/bin/boot-summary \
                     /usr/local/bin/sync-creds \
@@ -572,8 +580,12 @@ RUN chmod +x /usr/local/bin/devc-hook \
                     /usr/local/bin/install-extensions \
                     /usr/local/bin/session-hibernate \
                     /usr/local/bin/vscode-logs-mirror \
-                    /usr/local/bin/ll-router && \
+                    /usr/local/bin/ll-router \
+                    /usr/local/bin/claude-general \
+                    /usr/local/bin/claude-memory && \
     bash -n /usr/local/bin/boot-summary && \
+    bash -n /usr/local/bin/claude-general && \
+    bash -n /usr/local/bin/claude-memory && \
     bash -n /usr/local/bin/sync-creds && \
     sh -n /usr/local/bin/sync-creds && \
     bash -n /usr/local/bin/claude-account && \
@@ -590,6 +602,15 @@ RUN chmod +x /usr/local/bin/devc-hook \
     find /opt/devcontainer/base -type d -exec chmod 755 {} + && \
     find /opt/devcontainer/base -type f -exec chmod 644 {} + && \
     bash -n /usr/local/bin/devc-hook && \
+    # The mount points of the two memory volumes, owned by the user. Docker
+    # gives a volume it creates the owner AND the content of the image
+    # directory it lands on, read-only mounts included: a root-owned mount
+    # point would make every new volume unwritable for `node`, and the
+    # skeleton copied here is what a project that mounts claude-general
+    # read-only on a host that never had the volume starts with.
+    mkdir -p /opt/claude-general /opt/claude-memory && \
+    cp -R /opt/devcontainer/base/claude-general/. /opt/claude-general/ && \
+    chown -R $USERNAME:$USERNAME /opt/claude-general /opt/claude-memory && \
     # The extension seam (layer 2). Ships empty on purpose : its existence is
     # the contract, its content belongs to whoever extends this image.
     mkdir -p /opt/devcontainer/ext/hooks/on-create.d \

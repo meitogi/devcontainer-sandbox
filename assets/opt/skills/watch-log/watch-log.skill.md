@@ -1,5 +1,5 @@
 ---
-description: Prepare a script for the user to execute, then auto-detect completion via Monitor (preferred, token-lean) or Bash background fallback. Auto-triggers on natural phrases like "fais-moi un script et monitor", "monitor un script que j'exécute sur l'host", "prépare un script pour le host", "watch ce log", "génère un script que je lance", or any time the user asks Claude to run something Claude cannot execute itself (host-only command, unsupported sudo, off-allowlist network call, docker on host, git push, gh CLI mutations, etc.).
+description: 'Prepare a script for the user to run (host-only, sudo, docker on host, git push, gh mutations, off-allowlist network) and detect its completion via Monitor. Triggers : "fais-moi un script et monitor", "prépare un script pour le host", "watch ce log", "génère un script que je lance".'
 argument-hint: "[optional one-line description of the task to script]"
 ---
 

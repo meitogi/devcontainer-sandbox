@@ -45,9 +45,7 @@ if (version) {
 			hookSpecificOutput: {
 				hookEventName: 'SessionStart',
 				additionalContext:
-					`prepare-plan availability gate: Claude Code ${version}. ` +
-					`Use this value for MODELS.md § Availability gate — do not run a ` +
-					`version command to re-read it.`,
+					`Claude Code ${version} (prepare-plan availability gate : use this, do not re-run a version command).`,
 			},
 		}),
 	)
