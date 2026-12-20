@@ -27,7 +27,7 @@ Paths that do NOT require a bump, per `RELEASING.md` step 2: docs (`*.md`),
 
 ## Pending
 
-Everything up to the `v1.18.0` tag shipped in 1.18.0; its annotation lists
+Everything up to the `v1.18.1` tag shipped in 1.18.1; its annotation lists
 what that release carried. Nothing since.
 
 ## Known defects a release should carry, not yet committed
