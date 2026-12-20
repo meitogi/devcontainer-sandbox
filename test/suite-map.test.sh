@@ -86,6 +86,30 @@ OUT=$(bash "$R/test/select-suites.sh" --changed no-such-ref 2>&1); RC=$?
   && ok "an unknown base is refused (exit 2)" \
   || ko "an unknown base is refused (exit 2)" "rc=$RC $OUT" "rc=2 not a commit"
 
+echo "== --last-release: the release before this one =="
+OUT=$(bash "$R/test/select-suites.sh" --last-release 2>&1); RC=$?
+[ "$RC" -eq 1 ] && grep -q "no release tag" <<<"$OUT" \
+  && ok "--last-release with no tag exits 1 and says so" \
+  || ko "--last-release with no tag exits 1 and says so" "rc=$RC $OUT" "rc=1 no release tag"
+VER=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$R/package.json" | sed -n 1p)
+g tag v0.0.1 HEAD~1
+eq "--last-release = the newest v* tag behind HEAD" "$(bash "$R/test/select-suites.sh" --last-release 2>/dev/null)" "v0.0.1"
+g commit -qam 'release' && g tag "v$VER"
+eq "--last-release on the tagged release commit skips its own tag (v<package.json version>)" \
+   "$(bash "$R/test/select-suites.sh" --last-release 2>/dev/null)" "v0.0.1"
+
+echo "== --changed: a version bump is not a shared change =="
+g tag bump-base
+sed -i.bak 's/^\( *"version": *"\)[^"]*"/\19.9.9"/' "$R/package.json" && rm -f "$R/package.json.bak"
+eq "package.json, version line only -> image" \
+   "$(bash "$R/test/select-suites.sh" --changed bump-base 2>"$TMP/err" | paste -sd, -)" "image"
+grep -qx '  package.json -> image (version bump only)' "$TMP/err" \
+  && ok "…and says it is a version bump" \
+  || ko "…and says it is a version bump" "$(cat "$TMP/err")" "  package.json -> image (version bump only)"
+sed -i.bak 's/^\( *"private": *\)true/\1false/' "$R/package.json" && rm -f "$R/package.json.bak"
+eq "package.json, another line too -> all $NSUITES suites" \
+   "$(bash "$R/test/select-suites.sh" --changed bump-base 2>/dev/null | paste -sd, -)" "$ALL"
+
 echo "== no suite can be forgotten =="
 MISSING=""
 for f in "$REPO"/test/*.test.sh; do

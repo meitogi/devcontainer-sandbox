@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 # packages/devcontainer-sandbox/test/release-check.sh  ==  wtf image release-check
 #
-# The full pre-publish gate, replayed at every minor/major bump. One command,
+# The pre-publish gate, replayed before every release. One command,
 # one pass, one verdict on three tiers: GREEN (every step ran and was
 # verified, exit 0), GREEN PARTIEL (nothing failed, but at least one step was
 # deliberately not played, exit 2), RED (a step failed, or could not be played
 # because something upstream broke, exit 1). Exit 0 means exactly one thing:
 # this image is publishable.
 #
-#   wtf image release-check [--no-purge]
-#   bash packages/devcontainer-sandbox/test/release-check.sh [--no-purge]
+#   wtf image release-check [--no-purge] [--full | --since <ref>]
+#   bash packages/devcontainer-sandbox/test/release-check.sh [--no-purge] [--full | --since <ref>]
+#
+# Step 2-3 runs the suites the files changed since the previous release
+# concern (test/select-suites.sh --last-release, then run-all.sh --changed):
+# a shared file still selects every suite. --since <ref> picks another base,
+# --full runs every suite. No previous release reachable (no tag, no usable
+# .git) -> every suite, said so. Every other step plays the whole image.
 #
 # Absorbs plans/devcontainer-v3/scripts/arm-5bis.sh + collect-5bis.sh
 # (gitignored under plans/**, never committed — this script is their
@@ -259,14 +265,35 @@ fatal() { printf '\nFATAL — %s\n' "$1"; trailer RED 1 - - -; exit 1; }
 # getopt. An unknown option is FATAL, never ignored: a typo'd flag that
 # silently ran the full interactive gate is a 40-minute mistake.
 # ---------------------------------------------------------------------------
-NO_PURGE=0
+NO_PURGE=0; SUITES_FULL=0; SINCE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-purge) NO_PURGE=1 ;;
-    *) fatal "unknown option: $1 (only accepted option: --no-purge)" ;;
+    --full)     SUITES_FULL=1 ;;
+    --since)    [ -n "${2:-}" ] || fatal "--since needs a ref (a tag, a commit, a branch)"
+                SINCE="$2"; shift ;;
+    *) fatal "unknown option: $1 (accepted: --no-purge, --full, --since <ref>)" ;;
   esac
   shift
 done
+[ "$SUITES_FULL" -eq 1 ] && [ -n "$SINCE" ] && fatal "--full and --since exclude each other"
+
+# Step 2-3's scope, decided before anything runs. SUITE_SCOPE is `full` or
+# `changed:<base>` — the same token run-all.sh prints as scope= and the
+# handshake carries, so the host half can tell what the agent half covered.
+SUITE_SCOPE=full; SUITE_BASE=""; SUITE_WHY="--full"
+if [ "$SUITES_FULL" -eq 0 ]; then
+  if [ -n "$SINCE" ]; then
+    git -C "$REPO" rev-parse --verify --quiet "$SINCE^{commit}" >/dev/null 2>&1 \
+      || fatal "--since: '$SINCE' is not a commit in $REPO"
+    SUITE_BASE="$SINCE"
+  elif SUITE_BASE="$(bash "$HERE/select-suites.sh" --last-release 2>/dev/null)"; then
+    :
+  else
+    SUITE_BASE=""; SUITE_WHY="no previous release reachable from HEAD"
+  fi
+  [ -n "$SUITE_BASE" ] && SUITE_SCOPE="changed:$SUITE_BASE"
+fi
 
 # Without the purge, step 6 is not a cold boot and R2 traverses nothing. The
 # labels of steps 5, 6 and 7 must stop claiming otherwise — a "cold boot"
@@ -554,7 +581,7 @@ inherits() {                       # bash 3.2 — no associative arrays
   return 1
 }
 
-INHERIT_STEPS=""
+INHERIT_STEPS=""; A_SCOPE=full
 if [ "$SIDE" = host ]; then
   sect "0b. agent-half inheritance"
 
@@ -567,6 +594,10 @@ if [ "$SIDE" = host ]; then
     A_IMGID="$(printf '%s' "$A_HAND" | sed -n 's/.*imageid=\([^ ]*\).*/\1/p')"
     A_TAR="$(printf '%s' "$A_HAND" | sed -n 's/.*tar=\([^ ]*\).*/\1/p')"
     A_DATE="$(printf '%s' "$A_HAND" | sed -n 's/.*date=//p')"
+    # scope= came with the targeted step 2-3; a handshake without it is older,
+    # and every older agent half ran every suite.
+    A_SCOPE="$(printf '%s' "$A_HAND" | sed -n 's/.* scope=\([^ ]*\).*/\1/p')"
+    [ -n "$A_SCOPE" ] || A_SCOPE=full
 
     # Guard 1 — the agent's own verdict. RED means a step failed or an upstream
     # broke; nothing from such a run is worth loading.
@@ -717,6 +748,21 @@ sect "2-3. content checks + suites (run-all.sh, host)"
 # half inside a throwaway container of the image under test. One call
 # covers deliverable steps 2 AND 3 of the session table.
 
+if [ "$SUITE_SCOPE" = full ]; then
+  info "scope: every suite (${SUITE_WHY})"
+else
+  info "scope: the suites the files changed since ${SUITE_BASE} concern — --full for every suite"
+fi
+# The agent half's suites stand in for these only when they covered at least
+# as much: every suite, or the same base.
+if inherits 2-3 && [ "$A_SCOPE" != full ] && [ "$A_SCOPE" != "$SUITE_SCOPE" ]; then
+  info "agent half ran 2-3 on scope ${A_SCOPE}, this run asks ${SUITE_SCOPE} — replaying 2-3"
+  INHERIT_STEPS="$(printf ',%s,' "$INHERIT_STEPS" | sed 's/,2-3,/,/; s/^,//; s/,$//')"
+fi
+SUITE_ARGS=()
+[ "$SUITE_SCOPE" = full ] || SUITE_ARGS=(--changed "$SUITE_BASE")
+SUITE_NOTE="scope ${SUITE_SCOPE}"
+
 if inherits 2-3; then
   SUITES_OK=1
   record "2-3. run-all.sh (content + suites, both sides)" PASS \
@@ -749,9 +795,10 @@ elif [ "$BUILD_OK" -eq 1 ]; then
       "nested mount not proven — the suites would mount an empty directory and their \"nothing leaked\" assertions would pass vacuously"
   else
     cd "$PROJECT_ROOT" || fatal "cannot cd into $PROJECT_ROOT"
-    if IMG="$IMG" bash "$REPO/test/run-all.sh"; then
+    # ${arr[@]+...}: bash 3.2 under set -u calls an empty array unbound.
+    if IMG="$IMG" bash "$REPO/test/run-all.sh" ${SUITE_ARGS[@]+"${SUITE_ARGS[@]}"}; then
       SUITES_OK=1
-      record "2-3. run-all.sh (content + suites, both sides)" PASS
+      record "2-3. run-all.sh (content + suites, both sides)" PASS "$SUITE_NOTE"
     else
       record "2-3. run-all.sh (content + suites, both sides)" FAIL \
         "see packages/devcontainer-sandbox/test/results/${SIDE}.log"
@@ -1549,8 +1596,8 @@ esac
 # lists PASS steps only, so 0b can never inherit something that was omitted,
 # skipped or played by the human.
 if [ "$SIDE" = container ]; then
-  printf '## RELEASE-CHECK-HANDSHAKE steps=%s imageid=%s tar=%s date=%s\n' \
-    "${STEPS_CSV:--}" "${IMAGE_ID:--}" "${HANDSHAKE_TAR:--}" \
+  printf '## RELEASE-CHECK-HANDSHAKE steps=%s imageid=%s tar=%s scope=%s date=%s\n' \
+    "${STEPS_CSV:--}" "${IMAGE_ID:--}" "${HANDSHAKE_TAR:--}" "$SUITE_SCOPE" \
     "$(date '+%Y-%m-%d %H:%M:%S')"
 fi
 

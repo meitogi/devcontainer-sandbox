@@ -34,6 +34,10 @@ what that release carried. Since then:
   tmp dir enforces `chmod 555` ; when it does not (a virtiofs bind mount as
   `TMPDIR`, as under `test/run-all.sh`), the two read-only-volume cases print
   `– … (skipped: …)` instead of failing (62/64 before).
+- **test only, no bump** : `wtf image release-check` step 2-3 runs the suites
+  changed since the previous release by default (`--full` for every suite,
+  `--since <ref>` for another base) ; `select-suites.sh --last-release`, and a
+  version-only `package.json` change selects `image` instead of every suite.
 
 ## Known defects a release should carry, not yet committed
 

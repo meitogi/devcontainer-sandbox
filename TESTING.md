@@ -101,7 +101,7 @@ section here.
 | [`worktree-guard`](#worktree-guard) | container | 5 | does every `git worktree add` land under `.claude/worktrees/`? |
 | [`claude-general`](#claude-general) | container | 13 | does the shared general level stay out of a project that did not opt in, plug in and follow its classic / ro / rw switch, and seed from the project's stage, without ever stopping a boot? |
 | [`scope-guard`](#scope-guard) | container | 9 | is a write to the general level refused when it names a project, a path or data, and does the monthly sort propose without touching anything? |
-| [`suite-map`](#suite-map) | container | 18 | does `--changed` pick the suites a file concerns, say when none does, and can a suite be left out of the map? |
+| [`suite-map`](#suite-map) | container | 27 | does `--changed` pick the suites a file concerns, say when none does, and can a suite be left out of the map? |
 | [`notify-cli`](#notify-cli) | container | 19 | does `notify send` append exactly the contract's `send` line, and refuse everything else? |
 | [`agent-browser`](#agent-browser) | container | 125 | can the agent get a browser of its own — or two at once — reach only what the project allows, look the same headless, and hand it to the user? |
 | [`host-agent-windows`](#host-agent-windows) | Windows (pure part: any pwsh) | 26 | does the Windows host agent install, stop and clean up after itself the way the Mac's does? |
@@ -1001,7 +1001,7 @@ on a fixture volume and workspace under the tmp dir
 
 ## `suite-map` — the selection behind `--changed` {#suite-map}
 
-**18 assertions · container · [`test/suite-map.test.sh`](test/suite-map.test.sh)**
+**27 assertions · container · [`test/suite-map.test.sh`](test/suite-map.test.sh)**
 
 [`test/select-suites.sh`](test/select-suites.sh) reads
 [`test/suites.map`](test/suites.map) and turns a list of files into the suites
@@ -1026,6 +1026,12 @@ on a fixture volume and workspace under the tmp dir
 | --changed HEAD~1 = the commit + the edit (notify-cli, claude-general, manifest, image) | « Changed since » counts commits and the working tree alike. | One commit touching `bin/notify`, one unstaged edit of `bin/claude-general`. |
 | an untracked file counts as changed | A new file is part of the change. | `untracked-note.txt` is reported. |
 | an unknown base is refused (exit 2) | A mistyped base does not run nothing and call it green. | `--changed no-such-ref`. |
+| --last-release with no tag exits 1 and says so | The release gate falls back to every suite instead of diffing against nothing. | The throwaway copy has no tag. |
+| --last-release = the newest v* tag behind HEAD | The gate's default base is the previous release. | `v0.0.1` on the base commit. |
+| --last-release on the tagged release commit skips its own tag (v\<package.json version\>) | A gate replayed on the tagged commit does not diff against itself and run nothing. | A commit tagged `v<version>` of `package.json` ; the answer stays `v0.0.1`. |
+| package.json, version line only -> image | A release's version bump runs the label check, not every suite. | `"version"` rewritten, `--changed` against the commit before. |
+| …and says it is a version bump | Why only `image` runs is readable in the log. | The stderr line, exact. |
+| package.json, another line too -> all `<n>` suites | Any other change to the manifest still runs everything. | `"private"` flipped as well. |
 | every test/*.test.sh is the entry of a suite in suites.map | **A new suite cannot be forgotten by the map.** | Each file looked up in `--list`. |
 | run-all.sh runs exactly the suites of suites.map | The map and the runner name the same suites, both ways. | The `run "<id>"` lines of `run-all.sh` (minus `container-half`) against `--list`. |
 | run-all.sh --suites refuses an unknown suite before running anything | A typo in `--suites` fails at once. | Exit 2, the name quoted. |
@@ -1927,7 +1933,7 @@ derives our image and adds their own stuff.
 — outside `wtf image test`, entry point `wtf image release-check`.
 
 This is not a suite and it is not launched by `run-all.sh`: it is the gate
-played before a minor/major bump, eleven steps and **a three-tier verdict** —
+played before a release, eleven steps and **a three-tier verdict** —
 `GREEN` / exit 0 (everything ran and was verified: *this image is
 publishable*), `GREEN PARTIEL` / exit 2 (nothing failed, but at least one
 step was deliberately not played), `RED` / exit 1 (a failure, or a step
@@ -1968,7 +1974,7 @@ they exist. Nothing here counts as an assertion of the gate.
 the second always the second-to-last line before `__END__`:
 
 ```
-## RELEASE-CHECK-HANDSHAKE steps=1,2-3,4,4b,7a,8,10,10b imageid=sha256:… tar=.tmp/release-check/image.tar date=…
+## RELEASE-CHECK-HANDSHAKE steps=1,2-3,4,4b,7a,8,10,10b imageid=sha256:… tar=.tmp/release-check/image.tar scope=changed:v1.18.0 date=…
 ## RELEASE-CHECK tier=GREEN_PARTIEL exit=2 green=7 partial=2 red=0 date=…
 ```
 

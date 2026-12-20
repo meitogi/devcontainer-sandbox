@@ -406,7 +406,7 @@ if [ "$MODE" != all ]; then
   for l in "${SKIPPED[@]:-}"; do [ -n "$l" ] && OWED="${OWED:+$OWED, }${l%% (*}"; done
   echo
   echo "-> TARGETED RUN ($SCOPE): ${#RAN[@]} suite(s) ran, ${#BROKEN[@]} failed. Not a full pass:"
-  echo "   the full run (no flag) on both sides is due before a release."
+  echo "   wtf image release-check plays the same selection; --full plays every suite."
   # On the host the container suites are replayed inside the image; what the
   # container skips is what the host owes.
   if [ -n "$OWED" ] && [ "$SIDE" = container ]; then

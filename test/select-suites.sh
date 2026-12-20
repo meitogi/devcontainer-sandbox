@@ -4,6 +4,7 @@
 #   bash test/select-suites.sh --changed <base>   # files changed since <base>
 #   bash test/select-suites.sh --files <f>...     # these repo-relative paths
 #   bash test/select-suites.sh --list             # every suite: name side entry
+#   bash test/select-suites.sh --last-release     # the release before this one
 #
 # stdout : the selected suites, one name per line, in test/suites.map order.
 # stderr : why — one line per file, and « no suite covers <file> » for a file
@@ -59,6 +60,20 @@ for i in "${!P_SUITES[@]}"; do
   done
 done
 
+# The release before this one: the newest v* tag reachable from HEAD that is
+# not the version package.json is about to ship — a gate replayed on the tagged
+# commit itself must not diff against its own tag. The default base of
+# release-check. Exit 1, and why on stderr, when there is none (no tag, no
+# usable .git — a worktree seen from the Mac names a container path).
+if [ "${1:-}" = --last-release ]; then
+  ver=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$REPO/package.json" | sed -n 1p)
+  [ -n "$ver" ] || { echo "select-suites: no version in $REPO/package.json" >&2; exit 1; }
+  tag=$(git -C "$REPO" describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "v$ver" HEAD 2>/dev/null) \
+    || { echo "select-suites: no release tag before v$ver reachable from HEAD in $REPO" >&2; exit 1; }
+  echo "$tag"
+  exit 0
+fi
+
 if [ "${1:-}" = --list ]; then
   for i in "${!S_NAME[@]}"; do echo "${S_NAME[$i]} ${S_SIDE[$i]} ${S_ENTRY[$i]}"; done
   exit 0
@@ -84,7 +99,7 @@ covers_token() {           # covers_token <file> <token>
   return 1
 }
 
-FILES=()
+FILES=(); VERSION_ONLY=0
 case "${1:-}" in
   --changed)
     base="${2:-}"; [ -n "$base" ] || die "--changed needs a base (a commit, a branch, a tag)"
@@ -93,15 +108,27 @@ case "${1:-}" in
     while IFS= read -r f; do [ -n "$f" ] && FILES+=("$f"); done < <(
       { git -C "$REPO" diff --name-only "$base" -- ;
         git -C "$REPO" ls-files --others --exclude-standard ; } | sort -u)
+    # A release bumps package.json's version and nothing else in it: that is
+    # the image label, which the image suite checks — not every suite. Any
+    # other line changed there keeps the `*` row.
+    pj=$(git -C "$REPO" diff -U0 "$base" -- package.json | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ')
+    if [ -n "$pj" ] && ! printf '%s\n' "$pj" | grep -vqE '^[-+] *"version": *"[^"]*", *$'; then
+      VERSION_ONLY=1
+    fi
     ;;
   --files) shift; FILES=("$@") ;;
-  *) die "usage: select-suites.sh --changed <base> | --files <f>... | --list" ;;
+  *) die "usage: select-suites.sh --changed <base> | --files <f>... | --list | --last-release" ;;
 esac
 
 SEL=()                     # SEL[i]=1 when suite i is selected
 for f in "${FILES[@]:-}"; do
   [ -n "$f" ] || continue
   hit=""; declared_none=0; all=0
+  if [ "$f" = package.json ] && [ "$VERSION_ONLY" -eq 1 ]; then
+    SEL[$(suite_index image)]=1
+    echo "  $f -> image (version bump only)" >&2
+    continue
+  fi
   for i in "${!S_NAME[@]}"; do
     while IFS= read -r t; do
       if covers_token "$f" "$t"; then hit="$hit $i"; break; fi

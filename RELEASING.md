@@ -32,6 +32,26 @@ All three conditions must hold, not just the first:
 never 0, so that nobody can paste "exit 0" out of a container as proof of a
 release gate. See [TESTING.md](TESTING.md) for the assertion catalogue.
 
+## Which suites the gate runs
+
+Step 2-3 runs the suites the files changed since the **previous release**
+concern — `test/select-suites.sh --last-release` (the newest `v*` tag behind
+HEAD other than `package.json`'s version), then `run-all.sh --changed`. A
+shared file (Dockerfile, `test/lib/`, `run-all.sh`, a `package.json` change
+other than the version) still selects every suite. The ledger detail of 2-3
+says which: `scope changed:<tag>` or `scope full`. Every other step plays the
+whole image, whatever the change.
+
+```
+wtf image release-check --no-purge                 # suites since the last release
+wtf image release-check --no-purge --full          # every suite
+wtf image release-check --no-purge --since <ref>   # suites since <ref>
+```
+
+No release tag reachable (or no usable `.git`, as in a worktree seen from the
+Mac) → every suite, and the run says so. The agent half's 2-3 is inherited
+only when it covered at least as much (`scope=full`, or the same base).
+
 ## When the gate can be skipped
 
 The gate exercises what runs: the build, the hooks, the firewall, privilege
