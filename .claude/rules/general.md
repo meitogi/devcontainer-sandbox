@@ -103,9 +103,17 @@ Pick the home with the first question that says yes :
 ## File links
 
 **Every file or folder named in a reply, or in any `.md` you write (plan
-files, test plans, session prompts), is a link relative to the repository
-root — the folder the session started in — every mention, not just the
-first.** `[name](<path from the root>)`, never `../…`, never an absolute
-path : only that opens in VS Code ; a path in backticks cannot be clicked.
+files, test plans, session prompts), is a link — every mention, not just the
+first** ; a path in backticks cannot be clicked. The form depends on where
+it is read :
+
+- **In a reply** : relative to the folder the session started in,
+  `[name](<path from there>)`, never `../…`, never an absolute path.
+- **In a `.md` file, VS Code resolves a link from that file's folder** — the
+  reply form breaks there. A file only the workspace keeps (plan, test plan,
+  session prompt, notes) : `[name](/<path from the workspace root>)` — the
+  leading `/` is the workspace root, not the filesystem's. A file a repo
+  commits : relative to the file, inside the repo, so it opens on GitHub too.
+
 Check each target exists. Fenced commands and paths outside the repository
 (`/opt/…`, `~/…`) stay as code. Link a GitHub repo's real page when known.
