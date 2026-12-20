@@ -26,6 +26,10 @@ fs.symlinkSync(path.join(ROOT, 'skills/orchestrate'), path.join(HOME, '.claude/s
 fs.mkdirSync(path.join(RO, 'memory'), { recursive: true })
 fs.chmodSync(path.join(RO, 'memory'), 0o555)
 fs.chmodSync(RO, 0o555)
+// Some file systems ignore the mode for the owner (a virtiofs bind mount as TMPDIR) :
+// the read-only cases cannot be told apart there and are skipped.
+let roEnforced = true
+try { fs.writeFileSync(path.join(RO, 'memory/.probe'), ''); fs.rmSync(path.join(RO, 'memory/.probe')); roEnforced = false } catch {}
 
 const CLEAN = '---\nname: say-tokens\ndescription: "write tokens, not jetons"\nmetadata:\n  type: feedback\n  scope: general\n---\n\nWrite "tokens" in French text for Sam.\n'
 fs.writeFileSync(path.join(ROOT, 'memory/say-tokens.md'), CLEAN)
@@ -50,7 +54,7 @@ const bash = (command, cwd = '/tmp') => run({ tool_name: 'Bash', tool_input: { c
 const mem = body => `---\nname: x\ndescription: "x"\nmetadata:\n  type: feedback\n  scope: general\n---\n\n${body}\n`
 
 const cases = [
-	// [title, () => result, expected decision, text the reason must contain]
+	// [title, ('ro' : needs the read-only mode,) () => result, expected decision, text the reason must contain]
 	['memory, labelled, generic', () => write('memory/a.md', mem('Every script shows progress.')), 'allow'],
 	['memory without label', () => write('memory/a.md', '---\nname: x\nmetadata:\n  type: feedback\n---\nbody\n'), 'deny', 'missing label'],
 	['memory naming a project folder (from ls apps)', () => write('memory/a.md', mem('In shop-web the rooms live in the game.')), 'deny', '« shop-web »'],
@@ -83,7 +87,7 @@ const cases = [
 	['MultiEdit, second edit adds a path', () => run({ tool_name: 'MultiEdit', tool_input: { file_path: path.join(ROOT, 'memory/say-tokens.md'), edits: [{ old_string: 'Sam', new_string: 'Sam' }, { old_string: 'French', new_string: 'French (see packages/vigia)' }] } }), 'deny', 'packages/vigia'],
 	['Write through the ~/.claude/skills symlink', () => run({ tool_name: 'Write', tool_input: { file_path: path.join(HOME, '.claude/skills/orchestrate/SKILL.md'), content: '---\nname: o\nmetadata:\n  scope: general\n---\nPlans of shop-web.\n' } }), 'deny', 'shop-web'],
 	['Write outside the volume is not checked', () => run({ tool_name: 'Write', tool_input: { file_path: path.join(T, 'elsewhere.md'), content: 'shop-web /workspace/apps/x' } }), 'allow'],
-	['read-only volume', () => write('memory/a.md', mem('Every script shows progress.'), RO), 'deny', 'Propose it to the user in text'],
+	['read-only volume', 'ro', () => write('memory/a.md', mem('Every script shows progress.'), RO), 'deny', 'Propose it to the user in text'],
 	['volume absent (off)', () => write('memory/a.md', mem('x'), path.join(T, 'absent')), 'deny', 'no general level'],
 	['.scope-guard is not edited by hand', () => write('.scope-guard/names', 'x'), 'deny', 'managed by its tools'],
 	['NotebookEdit refused', () => run({ tool_name: 'NotebookEdit', tool_input: { notebook_path: path.join(ROOT, 'x.ipynb'), new_source: 'x' } }), 'deny', 'notebook'],
@@ -111,11 +115,19 @@ const cases = [
 	['empty .gitkeep is fine', () => write('rules/.gitkeep', ''), 'allow'],
 	['refusal hint follows autoMemoryDirectory', () => run({ tool_name: 'Write', cwd: path.join(WS, 'apps/shop-web'), tool_input: { file_path: path.join(ROOT, 'memory/a.md'), content: mem('See /workspace/x.') } }), 'deny', `${AUTOMEM}/`],
 	['refusal hint without autoMemoryDirectory : the transcript folder', () => write('memory/a.md', mem('See /workspace/x.')), 'deny', '/home/node/.claude/projects/-workspace/memory/'],
-	['Bash : write into a read-only volume', () => run({ tool_name: 'Bash', tool_input: { command: `echo x > ${RO}/memory/b.md` }, cwd: '/tmp' }, RO), 'deny', 'Propose it to the user in text'],
+	['Bash : write into a read-only volume', 'ro', () => run({ tool_name: 'Bash', tool_input: { command: `echo x > ${RO}/memory/b.md` }, cwd: '/tmp' }, RO), 'deny', 'Propose it to the user in text'],
 ]
 
-let pass = 0
-for (const [title, fn, want, text] of cases) {
+let pass = 0, skipped = 0
+for (const c of cases) {
+	const ro = c[1] === 'ro'
+	if (ro) c.splice(1, 1)
+	if (ro && !roEnforced) {
+		skipped++
+		console.log(`  – ${c[0]} (skipped: ${os.tmpdir()} ignores chmod 555 for its owner)`)
+		continue
+	}
+	const [title, fn, want, text] = c
 	let got
 	try { got = fn() } catch (e) { got = { decision: 'error', reason: e.message } }
 	const ok = got.decision === want && (!text || got.reason.includes(text))
@@ -145,8 +157,8 @@ const cdOk = cd.stdout.includes('ok      rules/stacks/.gitkeep')
 if (cdOk) pass++
 console.log(`${cdOk ? 'ok  ' : 'FAIL'} check --check-dir passes an empty .gitkeep (${cd.stdout.trim().split('\n').pop()})`)
 
-const total = cases.length + 3
-console.log(`\n${pass}/${total} pass`)
+const total = cases.length + 3 - skipped
+console.log(`\n${pass}/${total} pass${skipped ? ` | – ${skipped} skipped` : ''}`)
 fs.chmodSync(RO, 0o755)
 fs.chmodSync(path.join(RO, 'memory'), 0o755)
 fs.rmSync(T, { recursive: true, force: true })

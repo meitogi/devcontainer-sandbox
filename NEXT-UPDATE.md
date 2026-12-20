@@ -28,7 +28,12 @@ Paths that do NOT require a bump, per `RELEASING.md` step 2: docs (`*.md`),
 ## Pending
 
 Everything up to the `v1.18.1` tag shipped in 1.18.1; its annotation lists
-what that release carried. Nothing since.
+what that release carried. Since then:
+
+- **test only, no bump** : `test/scope-guard/hook.test.mjs` probes whether the
+  tmp dir enforces `chmod 555` ; when it does not (a virtiofs bind mount as
+  `TMPDIR`, as under `test/run-all.sh`), the two read-only-volume cases print
+  `– … (skipped: …)` instead of failing (62/64 before).
 
 ## Known defects a release should carry, not yet committed
 
