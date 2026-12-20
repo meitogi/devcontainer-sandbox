@@ -368,7 +368,7 @@ that file.
 ## Model tiers
 
 Per-session model recommendation. Full catalog + rules (session-type
-table, classifier gate signal words) : [MODELS.md](MODELS.md) — same
+table, classifier gate signal words) : [MODELS.md](/opt/devcontainer/base/skills/prepare-plan/MODELS.md) — same
 directory, travels with the skill.
 
 ### Ladders
@@ -412,7 +412,7 @@ Claude model : no `claude-` prefix and no Fable / Opus / Sonnet / Haiku
 name (e.g. `deepseek-v41-flash`, served by Ollama through `claude-ll`,
 the devcontainer's local Ollama mode or the model router). A local model
 is not a rung of any ladder — it is a profile of its own, measured, not
-guessed : [MODELS.md § Local models](MODELS.md#local-models).
+guessed : [MODELS.md § Local models](/opt/devcontainer/base/skills/prepare-plan/MODELS.md#local-models).
 
 Under the local profile the procedure is lighter :
 
@@ -447,7 +447,7 @@ Unlisted → nearest case + modifiers ; nothing fits → B.
 
 The `/model` picker is baked into the Claude Code build ; a model the
 build cannot select must never appear in the output. Rule and per-model
-minimum : [MODELS.md § *Availability gate*](MODELS.md#availability-gate--by-claude-code-version).
+minimum : [MODELS.md § *Availability gate*](/opt/devcontainer/base/skills/prepare-plan/MODELS.md#availability-gate--by-claude-code-version).
 
 - **Version** : the `prepare-plan availability gate: Claude Code X` line
   injected at SessionStart by `model-availability.js` — it is the cache,
@@ -464,7 +464,7 @@ minimum : [MODELS.md § *Availability gate*](MODELS.md#availability-gate--by-cla
 
 The gate fires on **offensive framing** in the session description, not
 on the topic. Full signal-word list :
-[MODELS.md § *Classifier-sensitive gate*](MODELS.md#classifier-sensitive-gate--by-framing-not-by-topic).
+[MODELS.md § *Classifier-sensitive gate*](/opt/devcontainer/base/skills/prepare-plan/MODELS.md#classifier-sensitive-gate--by-framing-not-by-topic).
 Quick check — the gate fires if the description reads as :
 
 - Writing an exploit / shellcode / ROP chain / CVE PoC.
