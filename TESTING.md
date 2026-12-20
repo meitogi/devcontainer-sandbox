@@ -100,7 +100,7 @@ section here.
 | [`ll-router`](#ll-router) | container | 99 | can one session use Claude and Ollama models without the subscription token ever reaching Ollama, and does a dead router never silently strand cloud sessions? |
 | [`worktree-guard`](#worktree-guard) | container | 5 | does every `git worktree add` land under `.claude/worktrees/`? |
 | [`claude-general`](#claude-general) | container | 13 | does the shared general level stay out of a project that did not opt in, plug in and follow its classic / ro / rw switch, and seed from the project's stage, without ever stopping a boot? |
-| [`scope-guard`](#scope-guard) | container | 8 | is a write to the general level refused when it names a project, a path or data, and does the monthly sort propose without touching anything? |
+| [`scope-guard`](#scope-guard) | container | 9 | is a write to the general level refused when it names a project, a path or data, and does the monthly sort propose without touching anything? |
 | [`suite-map`](#suite-map) | container | 18 | does `--changed` pick the suites a file concerns, say when none does, and can a suite be left out of the map? |
 | [`notify-cli`](#notify-cli) | container | 19 | does `notify send` append exactly the contract's `send` line, and refuse everything else? |
 | [`agent-browser`](#agent-browser) | container | 125 | can the agent get a browser of its own — or two at once — reach only what the project allows, look the same headless, and hand it to the user? |
@@ -976,7 +976,7 @@ Everything runs on throwaway trees (a fake volume, `~/.claude`, workspace);
 
 ## `scope-guard` — no project in the general level {#scope-guard}
 
-**8 assertions · container · [`test/scope-guard.test.sh`](test/scope-guard.test.sh)**
+**9 assertions · container · [`test/scope-guard.test.sh`](test/scope-guard.test.sh)**
 
 The `scope-guard` skill ships two hooks: `scope-guard.mjs` on `PreToolUse`
 (Write, Edit, MultiEdit, NotebookEdit, Bash) and `memory-sort.mjs --due` on
@@ -991,7 +991,8 @@ on a fixture volume and workspace under the tmp dir
 | a project name, a workspace path or data is refused, an allowed word passes | Folders of the workspace and the hashed names file (cores, accounts) are names; `/workspace`, `apps/<real>`, e-mails, tokens, IPs, private hosts and macOS homes are refused with the line; placeholders and the allow list pass. | One payload per kind. |
 | an Edit is checked on the whole file after it, through symlinks | Removing the label, or a second edit of a MultiEdit adding a path, is seen; a write through `~/.claude/skills/<link>` is checked; a write outside the volume is not. | Edit / MultiEdit / Write payloads. |
 | a read-only or absent volume denies with « propose it in text » | Nothing is retried in a ro core; the text reaches the user instead. | A `chmod 555` volume. |
-| Bash : reads pass, a heredoc is checked, other writes are denied | `cat`, `ls`, `git log` pass; `cat > f <<EOF` is checked like a Write; `cp`, `sed -i`, `>` into the volume are refused with « use Write / Edit »; unrelated commands pass. | Bash payloads. |
+| an empty file passes; the refusal names the project memory from `autoMemoryDirectory` | A `.gitkeep` (Write or `--check-dir`) carries nothing to refuse; the hint points where Claude Code really writes the project memory, the transcript's `memory/` when no setting names one. | A repo `.claude/settings.local.json` in the fixture workspace, `--check-dir` on the volume. |
+| Bash : reads pass, a heredoc is checked, other writes are denied | `cat`, `ls`, `git log` pass, with `2>&1`, `2>/dev/null` or `>>` to a file elsewhere; `cat > f <<EOF` is checked like a Write; `cp`, `sed -i`, `sort -o`, `>` or `2>` into the volume are refused with « use Write / Edit »; unrelated commands pass. | Bash payloads. |
 | `--sync-names` stores sha256 only, and a core without apps knows them | The volume holds no name in clear; a core with no `apps/` refuses a name another core synced. | The names file read back, a second workspace. |
 | the sort proposes each kind once and touches nothing | merge, covered, strip, move, stale, index, link; one card, `default: wait`, one rec, a table; the memory byte-identical after. | `--print` on the fixture. |
 | `--due` writes once a month, where `MEMORY_SORT_DIR` says, silent elsewhere | The first run writes the card and one line of context; a second within 30 days, or a core without the plans folder, says nothing; the env var moves the card and its URL. | Four `--due` runs. |

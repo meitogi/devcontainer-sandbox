@@ -20,7 +20,8 @@
 // linked into `~/.claude/skills/`), so a write through a link is checked too.
 //
 // Bash : a command that touches the volume is allowed when it only reads
-// (cat, ls, grep, git status/log/diff…), or when it is a single heredoc write
+// (cat, ls, grep, git status/log/diff…), redirections elsewhere included
+// (`2>&1`, `2>/dev/null`, `>> /tmp/log`), or when it is a single heredoc write
 // (`cat > <file> <<'EOF'`), whose body is checked like a Write. Anything else
 // that touches the volume is denied, with « use Write / Edit ». Not covered :
 // a path the command never spells (a variable, a script that writes on its
@@ -197,6 +198,7 @@ const mask = s => (s.length <= 8 ? s.slice(0, 2) : s.slice(0, 6)) + '…'
 /** Every problem of `content` written at <root>/<rel>. [] = accepted. */
 export function checkContent(rel, content, names = loadNames()) {
 	const problems = []
+	if (!content.trim()) return problems // an empty file (.gitkeep) carries nothing
 	const label = labelProblem(rel, content)
 	if (label) problems.push({ kind: 'label', text: label })
 	for (const p of PATTERNS) {
@@ -228,7 +230,28 @@ export function checkContent(rel, content, names = loadNames()) {
 
 // ---------------------------------------------------------------- messages
 
+/** autoMemoryDirectory as Claude Code reads it : the repository's .claude/settings.local.json or
+ *  settings.json (from cwd up to the first folder with a .git), then ~/.claude/settings.json. */
+export function autoMemoryDir(cwd) {
+	const files = []
+	for (let d = cwd ? path.resolve(cwd) : null; d; ) {
+		files.push(path.join(d, '.claude', 'settings.local.json'), path.join(d, '.claude', 'settings.json'))
+		const up = path.dirname(d)
+		if (up === d || fs.existsSync(path.join(d, '.git'))) break
+		d = up
+	}
+	files.push(path.join(os.homedir(), '.claude', 'settings.json'))
+	for (const f of files) {
+		let v
+		try { v = JSON.parse(fs.readFileSync(f, 'utf8')).autoMemoryDirectory } catch { continue }
+		if (typeof v === 'string' && v.trim()) return expandHome(v.trim()).replace(/\/+$/, '') + '/'
+	}
+	return null
+}
+
 function projectMemory(payload) {
+	const auto = payload && autoMemoryDir(payload.cwd)
+	if (auto) return auto
 	if (payload && payload.transcript_path) return path.join(path.dirname(payload.transcript_path), 'memory') + '/'
 	return 'the auto-memory folder of this project (~/.claude/projects/<project>/memory/)'
 }
@@ -347,6 +370,7 @@ function isReadSegment(w) {
 	if (args.some(a => /^>/.test(a))) return false
 	if (c === 'sed') return !args.some(a => /^-[a-zA-Z]*i/.test(a) || a === '--in-place')
 	if (c === 'find') return !args.some(a => ['-delete', '-exec', '-execdir', '-fprint', '-fprintf', '-ok'].includes(a))
+	if (c === 'sort') return !args.some(a => /^-[a-zA-Z]*o/.test(a) || a.startsWith('--output'))
 	if (c === 'awk') return true
 	if (c === 'git') {
 		let j = 0
@@ -360,6 +384,21 @@ function isReadSegment(w) {
 		return false
 	}
 	return READ_CMDS[c] === true
+}
+
+const isRedirect = w => /^[<>&]+$/.test(w) && /[<>]/.test(w)
+
+/** A segment's words without its redirections, and the files its `>` redirections write. */
+function splitRedirects(w) {
+	const words = [], targets = []
+	for (let k = 0; k < w.length; k++) {
+		if (!isRedirect(w[k])) { words.push(w[k]); continue }
+		if (words.length && /^\d+$/.test(words[words.length - 1])) words.pop() // the fd of `2>`
+		const op = w[k], target = w[++k]
+		if (target === undefined) continue
+		if (op.includes('>') && !(op.endsWith('&') && /^(\d+|-)$/.test(target))) targets.push(target)
+	}
+	return { words, targets }
 }
 
 const HEREDOC = /^\s*(?:cat|tee)\s+(?:(>>?)\s*(\S+)\s+<<-?\s*(['"]?)(\w+)\3|<<-?\s*(['"]?)(\w+)\5\s+(>>?)\s*(\S+))[^\n]*\n([\s\S]*?)\n(\4|\6)\s*$/
@@ -384,9 +423,11 @@ export function checkBash(cmd, cwd, root = ROOT, names) {
 	}
 	let base = cwd || '/'
 	let touched = false
-	for (const w of segments(cmd)) {
+	for (const seg of segments(cmd)) {
+		const { words: w, targets } = splitRedirects(seg)
 		let segBase = base
 		if (w[0] === 'cd' && w[1]) { base = resolve(w[1], base); segBase = base }
+		if (targets.some(t => relInRoot(resolve(t, segBase), root) !== null)) return { kind: 'deny', reason: BASH_WRITE(root) }
 		const inVolume = relInRoot(segBase, root) !== null ||
 			w.some(word => /[/~]/.test(word) && relInRoot(resolve(word.replace(/^[<>&0-9]+/, ''), segBase), root) !== null)
 		if (!inVolume) continue

@@ -29,6 +29,10 @@ fs.chmodSync(RO, 0o555)
 
 const CLEAN = '---\nname: say-tokens\ndescription: "write tokens, not jetons"\nmetadata:\n  type: feedback\n  scope: general\n---\n\nWrite "tokens" in French text for Sam.\n'
 fs.writeFileSync(path.join(ROOT, 'memory/say-tokens.md'), CLEAN)
+const AUTOMEM = path.join(T, 'claude-memory/apps/shop-web')
+fs.mkdirSync(path.join(WS, 'apps/shop-web/.claude'), { recursive: true })
+fs.writeFileSync(path.join(WS, 'apps/shop-web/.claude/settings.local.json'), JSON.stringify({ autoMemoryDirectory: AUTOMEM }))
+fs.writeFileSync(path.join(ROOT, 'rules/stacks/.gitkeep'), '')
 
 function run(payload, root = ROOT) {
 	const r = spawnSync('node', [HOOK], {
@@ -97,6 +101,16 @@ const cases = [
 	['Bash : heredoc write naming a project', () => bash(`cat > ${ROOT}/memory/h.md <<'EOF'\n${mem('shop-web rooms').trimEnd()}\nEOF`), 'deny', 'shop-web'],
 	['Bash : tee through the skills symlink', () => bash(`echo x | tee ~/.claude/skills/orchestrate/SKILL.md`), 'deny', 'Use the Write or Edit tool'],
 	['Bash : unrelated command', () => bash('ls /workspace/apps && echo shop-web'), 'allow'],
+	['Bash : read with 2>&1', () => bash(`ls ${ROOT}/memory 2>&1`), 'allow'],
+	['Bash : read with 2>/dev/null', () => bash(`git -C ${ROOT} log --oneline -1 2>/dev/null`), 'allow'],
+	['Bash : read appended to a file elsewhere', () => bash(`grep -c scope ${ROOT}/memory/say-tokens.md >> ${T}/out.log`), 'allow'],
+	['Bash : read through the skills link, 2>&1 | head', () => bash(`ls -la ~/.claude/skills/orchestrate/ 2>&1 | head`), 'allow'],
+	['Bash : 2>&1 does not hide a write into the volume', () => bash(`ls /tmp > ${ROOT}/memory/b.md 2>&1`), 'deny', 'Use the Write or Edit tool'],
+	['Bash : stderr redirected into the volume', () => bash(`ls /tmp 2> ${ROOT}/memory/err.md`), 'deny', 'Use the Write or Edit tool'],
+	['Bash : sort -o into the volume', () => bash(`sort -o ${ROOT}/memory/say-tokens.md ${ROOT}/memory/say-tokens.md`), 'deny', 'Use the Write or Edit tool'],
+	['empty .gitkeep is fine', () => write('rules/.gitkeep', ''), 'allow'],
+	['refusal hint follows autoMemoryDirectory', () => run({ tool_name: 'Write', cwd: path.join(WS, 'apps/shop-web'), tool_input: { file_path: path.join(ROOT, 'memory/a.md'), content: mem('See /workspace/x.') } }), 'deny', `${AUTOMEM}/`],
+	['refusal hint without autoMemoryDirectory : the transcript folder', () => write('memory/a.md', mem('See /workspace/x.')), 'deny', '/home/node/.claude/projects/-workspace/memory/'],
 	['Bash : write into a read-only volume', () => run({ tool_name: 'Bash', tool_input: { command: `echo x > ${RO}/memory/b.md` }, cwd: '/tmp' }, RO), 'deny', 'Propose it to the user in text'],
 ]
 
@@ -125,7 +139,13 @@ const coreOk = r.stdout.includes('"deny"') && r.stdout.includes('course-site')
 if (coreOk) pass++
 console.log(`${coreOk ? 'ok  ' : 'FAIL'} deny  core without /workspace/apps refuses a name synced by another core`)
 
-const total = cases.length + 2
+// --check-dir skips nothing but passes an empty file (.gitkeep keeps an empty folder in git).
+const cd = spawnSync('node', [HOOK, '--check-dir', ROOT], { env: { ...process.env, SCOPE_GUARD_ROOT: ROOT, SCOPE_GUARD_WORKSPACE: WS }, encoding: 'utf8' })
+const cdOk = cd.stdout.includes('ok      rules/stacks/.gitkeep')
+if (cdOk) pass++
+console.log(`${cdOk ? 'ok  ' : 'FAIL'} check --check-dir passes an empty .gitkeep (${cd.stdout.trim().split('\n').pop()})`)
+
+const total = cases.length + 3
 console.log(`\n${pass}/${total} pass`)
 fs.chmodSync(RO, 0o755)
 fs.chmodSync(path.join(RO, 'memory'), 0o755)
